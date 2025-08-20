@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Service Dashboard</title>
+  <style>
+    table { border-collapse: collapse; width: 100%; }
+    th, td { padding: 0.5em; border: 1px solid #ccc; }
+    tr.online  { background-color: #d4ffd4; }
+    tr.offline { background-color: #ffd4d4; }
+  </style>
+</head>
+<body>
+  <h1>Service Dashboard</h1>
+
+  <!-- Embed our config as raw JSON; editor won’t try to parse it as JS -->
+  <script id="sites-config" type="application/json">
+    {{ sites_config | safe }}
+  </script>
+
+  <table>
+    <thead>
+      <tr>
+        <th>#</th><th>Name</th><th>URL</th><th>Status</th><th>Since</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for site in sites %}
+      <tr id="row-{{ site.bat_index }}"
+          class="{{ 'online' if site.status=='Online' else 'offline' }}">
+        <td>{{ loop.index }}</td>
+        <td>{{ site.name }}</td>
+        <td><a href="{{ site.url }}" target="_blank">{{ site.url }}</a></td>
+        <td id="status-{{ site.bat_index }}">{{ site.status }}</td>
+        <td>{{ site.since }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <script>
+    // Read & parse the JSON from the <script type="application/json">
+    const sitesConfig = JSON.parse(
+      document.getElementById('sites-config').textContent
+    );
+
+    // Two-strike counters
+    const counters = {};
+    sitesConfig.forEach(s => counters[s.index] = { success: 0, failure: 0 });
+
+    // Check one site
+    async function checkSite(idx) {
+      try {
+        const resp = await fetch(`/check_site/${idx}`);
+        const { bat_index, status } = await resp.json();
+
+        if (status === 'Online') {
+          counters[bat_index].success++;
+          counters[bat_index].failure = 0;
+        } else {
+          counters[bat_index].failure++;
+          counters[bat_index].success = 0;
+        }
+
+        const row  = document.getElementById(`row-${bat_index}`);
+        const cell = document.getElementById(`status-${bat_index}`);
+
+        if (counters[bat_index].failure >= 2) {
+          row.className   = 'offline';
+          cell.textContent = 'Offline';
+        } else if (counters[bat_index].success >= 2) {
+          row.className   = 'online';
+          cell.textContent = 'Online';
+        }
+      } catch (err) {
+        console.error('checkSite error:', err);
+      }
+    }
+
+    // Loop through all sites, 5s apart, forever
+    (async function pollLoop() {
+      while (true) {
+        for (let { index } of sitesConfig) {
+          await checkSite(index);
+          await new Promise(r => setTimeout(r, 10000));
+        }
+      }
+    })();
+  </script>
+</body>
+</html>
