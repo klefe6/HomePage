@@ -6,7 +6,7 @@ A web application dashboard for Hughes & Company LLC, providing access to variou
 
 - **Almanac Futures**: Historical futures data analysis
 - **ES Historical Data**: E-mini S&P 500 historical data processing
-- **GSR**: Gold Strategy Research tools
+- **Sector Ratio**: Sector ratio service for market data processing
 - **Strategy Optimizer**: Trading strategy optimization tools
 - **Tearsheet Generator**: Performance report generation
 - **TWIFO Sharing**: Data sharing and collaboration tools
@@ -27,6 +27,31 @@ pip install -r requirements.txt
 3. Run the application:
 ```bash
 python main.py
+```
+
+## Service Dashboard (debug.py)
+
+The Service Dashboard provides monitoring and control for all services.
+
+### Running the Service Dashboard
+
+**Important:** For the "Relaunch Page" button to work, run the dashboard using the launcher script:
+
+**Windows (Batch):**
+```bash
+launch_service_dashboard.bat
+```
+
+**Windows (PowerShell):**
+```powershell
+.\launch_service_dashboard.ps1
+```
+
+The launcher automatically restarts the dashboard if it exits, enabling the relaunch functionality.
+
+**Direct execution (relaunch button won't work):**
+```bash
+python debug.py
 ```
 
 ## Project Structure

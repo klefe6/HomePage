@@ -31,12 +31,32 @@ sections = [
             {"name": "TKP Tearsheet",
              "url": "https://tkp-ts.hcresearch.ltd",
              "img": "tkp.png"},
+            {"name": "Y&Q Tearsheet",
+             "url": "https://yq-ts.hcresearch.ltd",
+             "img": "yq.png"},
             {"name": "TGM Tearsheet",
              "url": "https://tgm-ts.hcresearch.ltd",
              "img": "tgm.png"},
             {"name": "Compare Tearsheets",
              "url": "https://compare-ts.hcresearch.ltd",
              "img": "compare.png"},
+            {"name": "Gold Maker",
+             "url": "https://gold.hcresearch.ltd",
+             "img": "tgm.png"},  # Reuse TGM image or create gold.png
+        ],
+    },
+    {
+        "title": "Trading Dashboards",
+        "sites": [
+            {"name": "Price Dashboard",
+             "url": "https://price.hcresearch.ltd",
+             "img": "options.png"},  # Reuse options image or create price.png
+            {"name": "QuantLab Monitor",
+             "url": "https://quantlab.hcresearch.ltd",
+             "img": "optimizer.png"},  # Reuse optimizer image or create quantlab.png
+            {"name": "Sector RRG",
+             "url": "https://sector.hcresearch.ltd",
+             "img": "almanac.png"},  # Reuse almanac image or create sector.png
         ],
     },
     {
@@ -45,15 +65,38 @@ sections = [
             {"name": "ES Options",
              "url": "https://options.hcresearch.ltd",
              "img": "options.png"},
+            {"name": "ES Historical Data",
+             "url": "https://es-historical.hcresearch.ltd",
+             "img": "options.png"},  # Reuse options image
             {"name": "Almanac",
              "url": "https://almanac.hcresearch.ltd",
              "img": "almanac.png"},
             {"name": "Strategy Optimizer",
              "url": "https://optimizer.hcresearch.ltd",
              "img": "optimizer.png"},
-            {"name": "GSR",
-             "url": "https://gsr.hcresearch.ltd",
+            {"name": "Sector Ratio",
+             "url": "https://secratio.hcresearch.ltd",
              "img": "gsr.png"},
+            {"name": "TWIFO Sharing",
+             "url": "https://twifo.hcresearch.ltd",
+             "img": "dbf.png"},  # Reuse dbf image or create twifo.png
+        ],
+    },
+    {
+        "title": "AI Tools",
+        "sites": [
+            {"name": "Agent Control Center",
+             "url": "https://agents.hcresearch.ltd",
+             "img": "optimizer.png"},  # Reuse optimizer image or create agent.png
+            {"name": "AI Professor",
+             "url": "https://aiprof.hcresearch.ltd",
+             "img": "optimizer.png"},  # Reuse optimizer image or create ai-professor.png
+            {"name": "Summary Engine",
+             "url": "https://summary.hcresearch.ltd",
+             "img": "optimizer.png"},  # Reuse optimizer image or create summary.png
+            {"name": "VizLab",
+             "url": "https://vizlab.hcresearch.ltd",
+             "img": "optimizer.png"},  # Reuse optimizer image or create vizlab.png
         ],
     },
 ]
@@ -151,4 +194,4 @@ app.layout = dbc.Container(
 # 4) Run
 # -------------------------------------------------------------------
 if __name__ == "__main__":
-    app.run(debug=True, port=8055)
+    app.run(debug=True, port=8005)
