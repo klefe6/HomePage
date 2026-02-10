@@ -8,6 +8,7 @@ Uses shared utilities for robust process management with PID tracking.
 """
 
 import os
+import re
 import json
 import logging
 import subprocess
@@ -15,12 +16,107 @@ import socket
 import sys
 import threading
 import time
-from typing import Tuple, List, Optional
-from datetime import datetime
+from typing import Any, Dict, Tuple, List, Optional
+from datetime import datetime, timezone
 from pathlib import Path
 import requests
-from flask import Flask, render_template, jsonify, request
+from flask import Flask, redirect, render_template, request, session, url_for
+from flask import jsonify
 from werkzeug.exceptions import RequestEntityTooLarge
+
+# ─────────────────────────────────────────────────────────────────────────────
+# DOCKER CONFIGURATION
+# ─────────────────────────────────────────────────────────────────────────────
+# Maximum time to wait for Docker Desktop to start (seconds)
+# Some machines need 3+ minutes after sleep/wake
+# Can be overridden via environment variable: DOCKER_START_TIMEOUT
+DOCKER_START_TIMEOUT = int(os.getenv("DOCKER_START_TIMEOUT", "180"))  # Default 3 minutes
+
+# Docker check timeout (prevents UI freeze if daemon not responding)
+DOCKER_CHECK_TIMEOUT = 5  # seconds
+
+# Metrics compute API guardrails
+MAX_METRICS_IDS_PER_REQUEST = int(os.getenv("MAX_METRICS_IDS_PER_REQUEST", "50"))
+METRICS_CONCURRENCY_LIMIT = int(os.getenv("METRICS_CONCURRENCY_LIMIT", "2"))
+MAX_METRICS_JOBS = int(os.getenv("MAX_METRICS_JOBS", "2"))
+_metrics_semaphore = threading.Semaphore(METRICS_CONCURRENCY_LIMIT)
+_metrics_jobs_semaphore = threading.Semaphore(MAX_METRICS_JOBS)
+
+# Metrics cache (in-memory + optional file)
+try:
+    from metrics_cache import (  # noqa: E402
+        scan_fingerprint,
+        get as cache_get,
+        set_ as cache_set,
+        load_from_file as cache_load_from_file,
+        METRICS_CACHE_TTL_SECONDS,
+        clear_memory as cache_clear_memory,
+    )
+    _cache_load_from_file = cache_load_from_file
+except ImportError:
+    scan_fingerprint = None  # type: ignore
+    cache_get = None  # type: ignore
+    cache_set = None  # type: ignore
+    _cache_load_from_file = None  # type: ignore
+    METRICS_CACHE_TTL_SECONDS = 6 * 3600
+    cache_clear_memory = None  # type: ignore
+
+# Load file cache on startup
+if _cache_load_from_file:
+    try:
+        n = _cache_load_from_file()
+        if n:
+            logging.info("Loaded %d metrics cache entries from file", n)
+    except Exception:  # noqa: BLE001
+        pass
+
+# Metrics scan config (loaded at startup)
+try:
+    from metrics_scan_config import load_config as _load_metrics_config
+    _METRICS_SCAN_CONFIG = _load_metrics_config()
+except ImportError:
+    try:
+        from summary.scan_metrics import DEFAULT_IGNORE_DIRS, DEFAULT_EXCLUDED_PATTERNS, DEFAULT_MAX_FILE_BYTES
+        _METRICS_SCAN_CONFIG = {
+            "excluded_dirs": DEFAULT_IGNORE_DIRS,
+            "excluded_globs": tuple(DEFAULT_EXCLUDED_PATTERNS),
+            "max_file_bytes": DEFAULT_MAX_FILE_BYTES,
+        }
+    except ImportError:
+        _METRICS_SCAN_CONFIG = {
+            "excluded_dirs": frozenset({"scripts", "node_modules", ".git", "venv", "__pycache__"}),
+            "excluded_globs": ("*.min.js", "*.map", "package-lock.json"),
+            "max_file_bytes": 5 * 1024 * 1024,
+        }
+
+_METRICS_SCAN_INCLUDE_LOCKFILES = False
+
+# Metrics jobs: in-memory store, dedupe by (metric, ids, force_refresh, include_scripts)
+_metrics_jobs: Dict[str, Dict[str, Any]] = {}
+_metrics_jobs_lock = threading.RLock()
+_metrics_job_counter = 0
+_metrics_dedupe_index: Dict[tuple, str] = {}  # dedupe_key -> job_id
+
+
+def clear_metrics_jobs() -> None:
+    """Clear job store and dedupe index (for tests)."""
+    with _metrics_jobs_lock:
+        _metrics_jobs.clear()
+        _metrics_dedupe_index.clear()
+
+
+# Admin gating: X-Admin-Key header must match METRICS_ADMIN_KEY env
+METRICS_ADMIN_KEY = os.getenv("METRICS_ADMIN_KEY", "")
+
+
+def _is_metrics_admin() -> bool:
+    """True if request has valid admin key (header or session cookie)."""
+    if not request:
+        return False
+    key = request.headers.get("X-Admin-Key", "")
+    if bool(METRICS_ADMIN_KEY) and key == METRICS_ADMIN_KEY:
+        return True
+    return bool(session.get("metrics_admin"))
 
 
 def _is_port_available(host: str, port: int) -> bool:
@@ -31,8 +127,14 @@ def _is_port_available(host: str, port: int) -> bool:
     except (socket.error, ConnectionRefusedError):
         return True  # Port is available
 
-# Import shared utilities from Manager
-sys.path.insert(0, str(Path(__file__).parent.parent / "Manager"))
+# Import shared utilities from Manager and kl-summary package
+_projects_root = Path(__file__).parent.parent
+sys.path.insert(0, str(_projects_root / "Manager"))
+try:
+    from summary.scan_metrics import scan_directory  # noqa: E402
+except ImportError:
+    scan_directory = None  # type: ignore
+
 try:
     from service_launcher_utils import (  # type: ignore
         kill_process_by_port_robust,
@@ -46,6 +148,7 @@ except ImportError:
     logging.warning("Could not import service_launcher_utils - Kill/Launch functionality may be limited")
 
 app = Flask(__name__, template_folder=os.path.join(os.path.dirname(__file__), 'templates'))
+app.secret_key = os.getenv("FLASK_SECRET_KEY", os.getenv("METRICS_ADMIN_KEY", "dev-secret-change-me"))
 
 # Limit request body size to prevent MemoryError (default is 10MB, reduce to 1MB)
 app.config['MAX_CONTENT_LENGTH'] = 1 * 1024 * 1024  # 1 MB
@@ -78,7 +181,7 @@ except (PermissionError, OSError) as e:
 # -------------------------------------------------------------------
 # Websites to monitor
 # -------------------------------------------------------------------
-BASE_DIR = r"C:\Program Files\Coding Projects"
+BASE_DIR = r"C:\Coding Projects"
 PIDS_DIR = os.path.join(os.path.dirname(__file__), "pids")
 
 # Create pids directory if it doesn't exist
@@ -87,9 +190,9 @@ os.makedirs(PIDS_DIR, exist_ok=True)
 # Map service names to their folder paths (full path for reference, display will be shortened)
 SERVICE_FOLDERS = {
     "Homepage": BASE_DIR + r"\HomePage",
-    "Database Filtering System": BASE_DIR + r"\TWIFO_Sharing",
     "Filtered Articles": BASE_DIR + r"\TWIFO_Sharing",
     "TKP Tearsheet": BASE_DIR + r"\Tearsheet Generator",
+    "TCP Tearsheet": BASE_DIR + r"\Tearsheet Generator",
     "Y&Q Tearsheet": BASE_DIR + r"\Tearsheet Generator",
     "TGM Tearsheet": BASE_DIR + r"\Tearsheet Generator",
     "Compare Tearsheets": BASE_DIR + r"\Tearsheet Generator",
@@ -102,6 +205,7 @@ SERVICE_FOLDERS = {
     "Almanac": BASE_DIR + r"\Almanac Futures",
     "Strategy Optimizer": BASE_DIR + r"\StrategyOptimizer",
     "Sector Ratio": BASE_DIR + r"\GSR",
+    "AGM Allocation": BASE_DIR + r"\AGM_Allocation",
     "Agent Control Center": BASE_DIR + r"\Agent Control Center",
     # Docker services: point to ROOT where docker-compose.yml lives, not frontend subfolder
     "Trading Video Library": BASE_DIR + r"\Trading Video Library",
@@ -118,9 +222,9 @@ DOCKER_COMPOSE_FILES = {
 # Map service names to their .bat files for starting services
 SERVICE_BAT_FILES = {
     "Homepage": BASE_DIR + r"\HomePage\reboot_homepage.bat",
-    "Database Filtering System": BASE_DIR + r"\TWIFO_Sharing\reboot_import_dropbox.bat",
     "Filtered Articles": BASE_DIR + r"\TWIFO_Sharing\reboot_twifo.bat",
     "TKP Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_tkp_ts.bat",
+    "TCP Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_tcp_ts.bat",
     "Y&Q Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_yq_ts.bat",
     "TGM Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_gold_maker.bat",  # Same as Gold Maker
     "Compare Tearsheets": BASE_DIR + r"\Tearsheet Generator\run_tsgen.bat",  # TS Generator
@@ -133,6 +237,7 @@ SERVICE_BAT_FILES = {
     "Almanac": BASE_DIR + r"\Almanac Futures\reboot_almanac.bat",
     "Strategy Optimizer": BASE_DIR + r"\StrategyOptimizer\reboot_strategy_optimizer.bat",
     "Sector Ratio": BASE_DIR + r"\GSR\reboot_gsr.bat",
+    "AGM Allocation": BASE_DIR + r"\AGM_Allocation\reboot_agm_allocation.bat",
     "Agent Control Center": BASE_DIR + r"\Agent Control Center\start_server.bat",
     "Trading Video Library": BASE_DIR + r"\Trading Video Library\start_docker.bat",
     "Summary Engine": BASE_DIR + r"\SummaryEngine\start_docker.bat",
@@ -142,9 +247,9 @@ SERVICE_BAT_FILES = {
 # Map service names to their ports for killing processes
 SERVICE_PORTS = {
     "Homepage": 8005,
-    "Database Filtering System": 8001,
     "Filtered Articles": 8065,
     "TKP Tearsheet": 8076,
+    "TCP Tearsheet": 8078,
     "Y&Q Tearsheet": 8071,
     "TGM Tearsheet": 8075,
     "Compare Tearsheets": 8077,
@@ -157,18 +262,72 @@ SERVICE_PORTS = {
     "Almanac": 8072,
     "Strategy Optimizer": 8004,
     "Sector Ratio": 8080,
+    "AGM Allocation": 1001,
     "Agent Control Center": 8007,
     "Trading Video Library": 3003,
     "Summary Engine": 3001,
     "VizLab": 8011,
 }
 
+def _count_project_stats(folder_path: str) -> Tuple[int, int]:
+    """
+    Return (file_count, loc_total) for project at folder_path.
+    Thin wrapper over summary.scan_metrics.scan_directory.
+    Excludes binary, huge, minified, deps; uses realpath de-dupe. Returns (0, 0) on error.
+    """
+    if not scan_directory:
+        return 0, 0
+    t0 = time.perf_counter()
+    cfg = _METRICS_SCAN_CONFIG
+    result = scan_directory(
+        folder_path,
+        max_file_bytes=cfg["max_file_bytes"],
+        ignore_dirs=cfg["excluded_dirs"],
+        excluded_patterns=cfg["excluded_globs"],
+        include_lockfiles=False,
+        include_top_contributors=bool(os.getenv("DEBUG_LOC_DIAG", "").lower() in ("1", "true", "yes")),
+    )
+    if os.getenv("DEBUG_LOC_DIAG", "").lower() in ("1", "true", "yes") and folder_path:
+        elapsed = time.perf_counter() - t0
+        rel = os.path.relpath(folder_path, BASE_DIR) if folder_path.startswith(BASE_DIR) else folder_path
+        excl = result.excluded_totals
+        logging.info(
+            "[LOC_DIAG] scan_root=%s | elapsed_sec=%.3f | files=%d | loc_total=%d | "
+            "excluded: binary=%d large=%d pattern=%d ext=%d deduped=%d",
+            rel, elapsed, result.file_count, result.loc_total,
+            excl["binary"], excl["too_large"], excl["pattern"], excl["extension"], excl["deduped_symlinks"],
+        )
+        for i, (p, loc_t, _) in enumerate(result.top_contributors[:30], 1):
+            logging.info("[LOC_DIAG]   top%d: %d LOC  %s", i, loc_t, p)
+    return result.file_count, result.loc_total
+
+
+def _slug(name: str) -> str:
+    """Stable slug for site key: lowercase, non-alphanumeric to hyphen."""
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return s or "site"
+
+
+def _ensure_site_keys(sites_list: List[Dict[str, Any]]) -> None:
+    """Mutate each site to add unique site_key (slug of name; disambiguate if needed)."""
+    used: Dict[str, bool] = {}
+    for site in sites_list:
+        base = _slug(site["name"])
+        key = base
+        c = 1
+        while key in used:
+            key = f"{base}-{c}"
+            c += 1
+        used[key] = True
+        site["site_key"] = key
+
+
 # Services listed in strict alphabetical order by name
 sites = [
+    {"name": "AGM Allocation",              "url": "https://agm1.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:1001", "description": "AGM allocation Excel generator and email body for futures"},
     {"name": "Agent Control Center",        "url": "https://agents.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8007", "description": "AI agent management and control interface"},
     {"name": "Almanac",                     "url": "https://almanac.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8072", "description": "Trading almanac with historical market patterns"},
     {"name": "Compare Tearsheets",          "url": "https://compare-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8077", "description": "Compare multiple tearsheets side by side"},
-    {"name": "Database Filtering System",   "url": "https://filemanager.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8001", "description": "Streamlit app for filtering and managing database files"},
     {"name": "ES Options",                  "url": "https://options.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8081", "description": "ES options data and analysis dashboard"},
     {"name": "Filtered Articles",           "url": "https://internal.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8065", "description": "Internal article sharing and filtering system"},
     {"name": "Homepage",                    "url": "https://home.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8005", "description": "Main homepage dashboard with service links"},
@@ -179,11 +338,27 @@ sites = [
     {"name": "Strategy Optimizer",          "url": "https://optimizer.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8004", "description": "Strategy optimization and backtesting tool"},
     {"name": "Summary Engine",              "url": "https://summary.hcresearch.ltd", "localhost_url": "http://127.0.0.1:3001", "description": "Automated content summarization and analysis engine"},
     {"name": "TGM Tearsheet",               "url": "https://tgm-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8075", "description": "TGM trading tearsheet generator and viewer"},
+    {"name": "TCP Tearsheet",               "url": "https://tcp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8078", "description": "TCP trading tearsheet generator and viewer"},
     {"name": "TKP Tearsheet",               "url": "https://tkp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8076", "description": "TKP trading tearsheet generator and viewer"},
     {"name": "Trading Video Library",       "url": "https://trading-video-library.hcresearch.ltd", "localhost_url": "http://127.0.0.1:3003", "description": "Trading video library with upload and management features"},
     {"name": "VizLab",                      "url": "https://vizlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8011", "description": "3D quantitative data visualization platform"},
     {"name": "Y&Q Tearsheet",               "url": "https://yq-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8071", "description": "Y&Q trading tearsheet generator and viewer"},
 ]
+_ensure_site_keys(sites)
+site_by_key: Dict[str, Dict[str, Any]] = {s["site_key"]: s for s in sites}
+
+
+def _assert_tcp_tkp_in_config_when_enabled() -> None:
+    """Runtime assert: when TCP/TKP are in sites by name, they must appear in site_by_key."""
+    site_names = {s["name"] for s in sites}
+    if "TCP Tearsheet" in site_names and "tcp-tearsheet" not in site_by_key:
+        raise AssertionError("TCP Tearsheet is in sites but site_key 'tcp-tearsheet' missing from site_by_key")
+    if "TKP Tearsheet" in site_names and "tkp-tearsheet" not in site_by_key:
+        raise AssertionError("TKP Tearsheet is in sites but site_key 'tkp-tearsheet' missing from site_by_key")
+
+
+_assert_tcp_tkp_in_config_when_enabled()
+
 
 def check_service_health(service_name: str, url: str, timeout: float = 5.0, retries: int = 3) -> Tuple[str, str]:
     """
@@ -391,71 +566,859 @@ def get_folder_display(full_path: str) -> str:
             return "Coding Projects" + parts[1].replace("\\", "\\")
     return full_path
 
+
+def check_docker_running() -> Tuple[bool, str]:
+    """
+    Check if Docker Desktop is running and Docker daemon is available.
+    
+    Uses docker info with a short timeout to avoid UI freezing if daemon
+    is not responding (e.g., WSL backend initializing).
+    
+    Returns:
+        Tuple of (is_running: bool, message: str)
+    """
+    try:
+        # Use docker info with short timeout to avoid hanging
+        # This prevents UI freeze if daemon is not responding yet
+        result = subprocess.run(
+            ["docker", "info"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=DOCKER_CHECK_TIMEOUT  # Short timeout to prevent hanging
+        )
+        
+        if result.returncode == 0:
+            # Docker daemon is available and responding
+            # Get version for user-friendly message
+            try:
+                version_result = subprocess.run(
+                    ["docker", "version", "--format", "{{.Server.Version}}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3
+                )
+                if version_result.returncode == 0 and version_result.stdout.strip():
+                    docker_version = version_result.stdout.strip()
+                    return True, f"Docker {docker_version} is running"
+            except Exception:
+                pass  # Version check failed, but docker info succeeded
+            
+            return True, "Docker daemon is running"
+        else:
+            # Check stderr for more details
+            error_detail = result.stderr.strip() if result.stderr else "Unknown error"
+            if "Cannot connect to the Docker daemon" in error_detail or "error during connect" in error_detail:
+                return False, "Docker Desktop is not running"
+            return False, f"Docker check failed: {error_detail}"
+            
+    except FileNotFoundError:
+        return False, "Docker command not found. Is Docker Desktop installed?"
+    except subprocess.TimeoutExpired:
+        # Timeout means daemon is not responding yet (may be starting)
+        return False, "Docker daemon not responding (may be starting)"
+    except Exception as e:
+        return False, f"Docker check error: {str(e)}"
+
+
+def open_docker_desktop() -> bool:
+    """
+    Open Docker Desktop application on Windows.
+    
+    Uses multiple methods in order of reliability:
+    1. os.startfile() if executable found (Windows-native, most reliable)
+    2. Windows 'start' command with shell=True
+    3. Registry lookup
+    4. PowerShell Start-Process
+    5. docker-desktop:// protocol handler (final fallback, most reliable on Windows 10/11)
+    
+    Returns:
+        True if command was executed successfully, False otherwise
+    """
+    try:
+        # Common Docker Desktop installation paths on Windows
+        docker_paths = [
+            r"C:\Program Files\Docker\Docker\Docker Desktop.exe",
+            os.path.expanduser(r"~\AppData\Local\Docker\Docker Desktop.exe"),
+            r"C:\Program Files (x86)\Docker\Docker\Docker Desktop.exe",
+        ]
+        
+        docker_path = None
+        for path in docker_paths:
+            expanded_path = os.path.expandvars(os.path.expanduser(path))
+            if os.path.exists(expanded_path):
+                docker_path = expanded_path
+                logging.info(f"Found Docker Desktop at: {docker_path}")
+                break
+        
+        # Method 1: Use os.startfile() if we found the executable (most reliable on Windows)
+        if docker_path:
+            try:
+                os.startfile(docker_path)
+                logging.info(f"✅ Opened Docker Desktop using os.startfile(): {docker_path}")
+                return True
+            except Exception as e:
+                logging.warning(f"os.startfile() failed: {e}, trying subprocess...")
+                try:
+                    # Fallback: subprocess with the full path
+                    subprocess.Popen([docker_path], shell=False, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
+                    logging.info(f"✅ Opened Docker Desktop using subprocess: {docker_path}")
+                    return True
+                except Exception as e2:
+                    logging.warning(f"subprocess.Popen() also failed: {e2}")
+        
+        # Method 2: Try Windows 'start' command (works even if path not found, uses Windows search)
+        try:
+            # This command works by name and Windows will search for it
+            subprocess.Popen(
+                'start "" "Docker Desktop"',
+                shell=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
+            )
+            logging.info("✅ Attempted to start Docker Desktop via 'start' command")
+            return True
+        except Exception as e:
+            logging.warning(f"'start' command failed: {e}")
+        
+        # Method 3: Try registry lookup for Docker Desktop (Windows-specific)
+        if sys.platform == 'win32':
+            try:
+                import winreg
+                registry_paths = [
+                    (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Docker Desktop.exe"),
+                    (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths\Docker Desktop.exe"),
+                ]
+                
+                for hkey, reg_path in registry_paths:
+                    try:
+                        key = winreg.OpenKey(hkey, reg_path)
+                        reg_docker_path = winreg.QueryValue(key, None)
+                        winreg.CloseKey(key)
+                        if reg_docker_path and os.path.exists(reg_docker_path):
+                            os.startfile(reg_docker_path)
+                            logging.info(f"✅ Opened Docker Desktop from registry: {reg_docker_path}")
+                            return True
+                    except (FileNotFoundError, OSError):
+                        continue
+            except ImportError:
+                logging.debug("winreg module not available")
+            except Exception as e:
+                logging.warning(f"Registry lookup failed: {e}")
+        
+        # Method 4: Try PowerShell Start-Process
+        try:
+            ps_command = 'Start-Process "Docker Desktop" -ErrorAction SilentlyContinue'
+            result = subprocess.run(
+                ["powershell", "-Command", ps_command],
+                shell=False,
+                timeout=5,
+                capture_output=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
+            )
+            logging.info("✅ Attempted to start Docker Desktop via PowerShell")
+            return True
+        except Exception as e:
+            logging.warning(f"PowerShell method failed: {e}")
+        
+        # Method 5: Final fallback - Docker Desktop protocol handler (most reliable on Windows 10/11)
+        try:
+            # Docker registers docker-desktop:// protocol handler
+            # This is the most reliable method and works even if paths change
+            subprocess.Popen(
+                'start docker-desktop://',
+                shell=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
+            )
+            logging.info("✅ Attempted to start Docker Desktop via protocol handler (docker-desktop://)")
+            return True
+        except Exception as e:
+            logging.warning(f"Protocol handler method failed: {e}")
+        
+        logging.error("❌ All methods to open Docker Desktop failed")
+        return False
+        
+    except Exception as e:
+        logging.error(f"Error opening Docker Desktop: {e}", exc_info=True)
+        return False
+
+
+def check_docker_context() -> Tuple[bool, str]:
+    """
+    Check if Docker context is properly set.
+    
+    Docker Desktop can be running but wrong context selected, causing
+    'Cannot connect to the Docker daemon' errors.
+    
+    Returns:
+        Tuple of (is_valid: bool, message: str)
+    """
+    try:
+        # Check current context
+        result = subprocess.run(
+            ["docker", "context", "ls"],
+            capture_output=True,
+            text=True,
+            timeout=5
+        )
+        
+        if result.returncode != 0:
+            return True, "Context check skipped (docker context command not available)"
+        
+        output = result.stdout
+        # Look for active context (marked with *)
+        if "*" in output:
+            # Try to use default context if available
+            if "default" in output.lower():
+                try:
+                    # Attempt to switch to default context
+                    switch_result = subprocess.run(
+                        ["docker", "context", "use", "default"],
+                        capture_output=True,
+                        text=True,
+                        timeout=5
+                    )
+                    if switch_result.returncode == 0:
+                        logging.info("✅ Switched Docker context to 'default'")
+                        return True, "Docker context set to default"
+                except Exception as e:
+                    logging.warning(f"Failed to switch Docker context: {e}")
+            
+            return True, "Docker context is active"
+        
+        return True, "Docker context check completed"
+        
+    except Exception as e:
+        logging.warning(f"Docker context check failed: {e}")
+        return True, "Context check skipped"  # Don't fail if context check fails
+
+
+def ensure_docker_running(max_wait: Optional[int] = None) -> Tuple[bool, str]:
+    """
+    Ensure Docker Desktop is running. If not, open it and wait for it to start.
+    
+    Handles the full lifecycle:
+    1. Check if Docker daemon is responding
+    2. If not, launch Docker Desktop
+    3. Wait for daemon to become available
+    4. Verify Docker context is correct
+    
+    Args:
+        max_wait: Maximum seconds to wait for Docker to start.
+                 If None, uses DOCKER_START_TIMEOUT constant.
+    
+    Returns:
+        Tuple of (success: bool, message: str)
+    """
+    if max_wait is None:
+        max_wait = DOCKER_START_TIMEOUT
+    
+    # First check if Docker is already running
+    logging.info("🔍 Checking Docker daemon status...")
+    is_running, message = check_docker_running()
+    if is_running:
+        # Verify context is correct
+        context_ok, context_msg = check_docker_context()
+        if context_ok:
+            logging.info(f"✅ {message}")
+            return True, message
+    
+    # Docker is not running - try to open it
+    logging.info("📦 Docker Desktop is not running. Attempting to open Docker Desktop...")
+    opened = open_docker_desktop()
+    
+    if not opened:
+        error_msg = (
+            "Failed to open Docker Desktop automatically. "
+            "Please start Docker Desktop manually from the Start Menu or system tray, "
+            "wait for it to fully start (whale icon in system tray), then try again."
+        )
+        logging.error(f"❌ {error_msg}")
+        return False, error_msg
+    
+    # Wait for Docker to start with explicit state logging
+    logging.info("🚀 Docker Desktop launch command executed")
+    logging.info(f"⏳ Waiting for Docker daemon to start (up to {max_wait}s)...")
+    logging.info("   State: Docker Desktop launched")
+    
+    time.sleep(8)  # Give Docker Desktop time to begin starting
+    
+    start_time = time.time()
+    check_interval = 5  # Check every 5 seconds
+    last_log_time = 0
+    
+    while time.time() - start_time < max_wait:
+        elapsed = int(time.time() - start_time)
+        
+        # Log explicit states at intervals
+        if elapsed >= 30 and last_log_time < 30:
+            logging.info(f"   State: Still starting... ({elapsed}s elapsed)")
+            last_log_time = 30
+        elif elapsed >= 60 and last_log_time < 60:
+            logging.info(f"   State: Still starting... ({elapsed}s elapsed)")
+            last_log_time = 60
+        elif elapsed >= 90 and last_log_time < 90:
+            logging.info(f"   State: Still starting... ({elapsed}s elapsed)")
+            last_log_time = 90
+        elif elapsed >= 120 and last_log_time < 120:
+            logging.info(f"   State: Still starting... ({elapsed}s elapsed)")
+            last_log_time = 120
+        
+        is_running, message = check_docker_running()
+        if is_running:
+            # Verify context is correct
+            context_ok, context_msg = check_docker_context()
+            
+            elapsed = int(time.time() - start_time)
+            logging.info(f"✅ Docker daemon ready after {elapsed}s")
+            if context_ok:
+                logging.info(f"✅ {context_msg}")
+            
+            return True, f"Docker Desktop started successfully (took {elapsed}s)"
+        
+        time.sleep(check_interval)
+    
+    error_msg = (
+        f"Docker Desktop did not start within {max_wait}s. "
+        "Please ensure Docker Desktop is installed and start it manually from the Start Menu. "
+        "Wait for the whale icon to appear in the system tray before trying again."
+    )
+    logging.error(f"❌ {error_msg}")
+    return False, error_msg
+
 @app.route('/')
 def index():
+    # Admin activation via ?metrics_admin_key=xxx (sets session, redirects to strip key from URL)
+    key_param = request.args.get("metrics_admin_key", "")
+    if METRICS_ADMIN_KEY and key_param == METRICS_ADMIN_KEY:
+        session["metrics_admin"] = True
+        session.permanent = True
+        return redirect(url_for("index"), code=302)
+
+    _DIAG_ENABLED = os.getenv("DEBUG_LOC_DIAG", "").lower() in ("1", "true", "yes")
+    t_page_start = time.perf_counter() if _DIAG_ENABLED else 0
+
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     table_data = []
-    for idx, site in enumerate(sites):
-        # Use localhost_url for status check if available (for local development)
-        # Otherwise use the main URL (Cloudflare domain)
+    for site in sites:
         status_url = site.get('localhost_url') or site['url']
         full_folder_path = SERVICE_FOLDERS.get(site['name'], '')
         folder_display = get_folder_display(full_folder_path)
         table_data.append({
-          'bat_index': idx,
+          'site_key':   site['site_key'],
           'name':      site['name'],
           'url':       site['url'],
-          'localhost_url': site.get('localhost_url', ''),  # Empty string if not present
-          'folder_path': full_folder_path,  # Full path for reference
-          'folder_display': folder_display,  # Display format
-          'description': site.get('description', ''),  # Service description
-          'status':    check_status(status_url),
+          'localhost_url': site.get('localhost_url', ''),
+          'folder_path': full_folder_path,
+          'folder_display': folder_display,
+          'description': site.get('description', ''),
+          'file_count': None,
+          'loc_total': None,
+          'loc_nonempty': None,
+          'line_count_display': '-',
+          'metrics_status': 'not_computed',
+          'status':    'Checking...',
           'since':     now
         })
 
-    # build the JS-safe JSON string - use localhost_url for checking if available
+    if _DIAG_ENABLED:
+        elapsed = time.perf_counter() - t_page_start
+        logging.info("[LOC_DIAG] index() total elapsed_sec=%.3f (sync, on every page load)", elapsed)
+
     sites_config = []
     for row in table_data:
         check_url = row['localhost_url'] if row['localhost_url'] else row['url']
-        sites_config.append({'index': row['bat_index'], 'url': check_url})
+        sites_config.append({'site_key': row['site_key'], 'url': check_url})
     sites_config_json = json.dumps(sites_config)
 
     return render_template(
       'index.html',
       sites=table_data,
-      sites_config=sites_config_json    # <- pass it here
+      sites_config=sites_config_json,
+      is_metrics_admin=bool(session.get("metrics_admin")),
     )
 
-@app.route('/check_site/<int:idx>')
-def check_site(idx):
-    if not (0 <= idx < len(sites)):
-        return jsonify({'bat_index': idx, 'status': 'Offline', 'reason': 'Invalid index'})
-    # Use localhost_url for status check if available (for local development)
-    site = sites[idx]
+
+@app.route("/sites_config.json")
+def sites_config_json():
+    """Return current sites_config as JSON (same shape as embedded in page)."""
+    config = [
+        {"site_key": s["site_key"], "url": (s.get("localhost_url") or s["url"])}
+        for s in sites
+    ]
+    return jsonify(config)
+
+
+@app.route('/check_site/<path:site_key>')
+def check_site(site_key: str):
+    site = site_by_key.get(site_key)
+    if not site:
+        return jsonify({'site_key': site_key, 'status': 'Offline', 'reason': 'Unknown site_key'})
     service_name = site['name']
     status_url = site.get('localhost_url') or site['url']
-    
-    # Use robust health check
     status, reason = check_service_health(service_name, status_url)
-    
     return jsonify({
-        'bat_index': idx,
+        'site_key': site_key,
         'status': status,
         'reason': reason
     })
 
 
-@app.route('/debug_health/<int:idx>')
-def debug_health(idx):
+@app.route('/api/metrics/<path:site_key>')
+def get_project_metrics(site_key: str):
+    """
+    On-demand endpoint: compute Files and LOC for a single service.
+    Keeps initial page load fast; metrics computed only when requested.
+    """
+    site = site_by_key.get(site_key)
+    if not site:
+        return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
+    folder_path = SERVICE_FOLDERS.get(site['name'], '')
+    if not folder_path:
+        return jsonify({
+            'success': True,
+            'site_key': site_key,
+            'file_count': 0,
+            'loc_total': 0,
+            'loc_nonempty': 0,
+            'line_count_display': '0',
+            'metrics_status': 'no_folder',
+        })
+    if not scan_directory:
+        return jsonify({
+            'success': True,
+            'site_key': site_key,
+            'file_count': 0,
+            'loc_total': 0,
+            'loc_nonempty': 0,
+            'line_count_display': '0',
+            'metrics_status': 'unavailable',
+        })
+    cfg = _METRICS_SCAN_CONFIG
+    result = scan_directory(
+        folder_path,
+        max_file_bytes=cfg["max_file_bytes"],
+        ignore_dirs=cfg["excluded_dirs"],
+        excluded_patterns=cfg["excluded_globs"],
+        include_lockfiles=False,
+        include_top_contributors=bool(os.getenv("DEBUG_LOC_DIAG", "").lower() in ("1", "true", "yes")),
+    )
+    loc_total = result.loc_total
+    return jsonify({
+        'success': True,
+        'site_key': site_key,
+        'file_count': result.file_count,
+        'loc_total': loc_total,
+        'loc_nonempty': result.loc_nonempty,
+        'line_count_display': f'{loc_total:,}' if loc_total else '0',
+        'metrics_status': 'computed',
+    })
+
+
+def _metrics_job_dedupe_key(
+    metric: str,
+    ids: List[str],
+    force_refresh: bool,
+    include_scripts: bool,
+    include_breakdown: bool,
+) -> tuple:
+    """Tuple for dedupe: same key = same logical job (same response shape)."""
+    return (metric, tuple(sorted(ids)), force_refresh, include_scripts, include_breakdown)
+
+
+def _round_progress(p: float) -> int:
+    """Round progress to 0/25/50/75/100."""
+    if p <= 0:
+        return 0
+    if p >= 100:
+        return 100
+    for t in (25, 50, 75):
+        if p <= t:
+            return t
+    return 100
+
+
+def _run_metrics_job(job_id: str) -> None:
+    """Background worker: compute metrics for each id, update job state."""
+    with _metrics_jobs_lock:
+        job = _metrics_jobs.get(job_id)
+        if not job or job["status"] not in ("pending", "running"):
+            _metrics_jobs_semaphore.release()
+            return
+        job["status"] = "running"
+
+    metric = job["metric"]
+    valid_ids = job["valid_ids"]
+    force_refresh = job["force_refresh"]
+    include_breakdown = job["include_breakdown"]
+    include_scripts = job["include_scripts"]
+    cfg = job["cfg"]
+    effective_ignore_dirs = job["effective_ignore_dirs"]
+
+    if not scan_directory:
+        with _metrics_jobs_lock:
+            job = _metrics_jobs.get(job_id)
+            if job:
+                for sid in valid_ids:
+                    job["results"][str(sid)] = 0
+                    job["cache_status_by_id"][str(sid)] = "unavailable"
+                job["status"] = "completed"
+                job["progress"] = 100
+        _metrics_jobs_semaphore.release()
+        return
+
+    ids_to_compute: List[str] = []
+    for sid in valid_ids:
+        site = site_by_key[sid]
+        folder_path = SERVICE_FOLDERS.get(site["name"], "")
+        if not folder_path:
+            with _metrics_jobs_lock:
+                j = _metrics_jobs.get(job_id)
+                if j:
+                    j["results"][str(sid)] = 0
+                    j["cache_status_by_id"][str(sid)] = "computed_now"
+            continue
+        if not force_refresh and not include_breakdown and cache_get and scan_fingerprint:
+            fp = scan_fingerprint(
+                folder_path,
+                cfg["max_file_bytes"],
+                effective_ignore_dirs,
+                cfg["excluded_globs"],
+                _METRICS_SCAN_INCLUDE_LOCKFILES,
+            )
+            cached = cache_get(sid, metric, fp, METRICS_CACHE_TTL_SECONDS)
+            if cached:
+                val, status = cached
+                if status == "fresh":
+                    with _metrics_jobs_lock:
+                        j = _metrics_jobs.get(job_id)
+                        if j:
+                            j["results"][str(sid)] = val
+                            j["cache_status_by_id"][str(sid)] = status
+                    continue
+        ids_to_compute.append(sid)
+
+    total = len(valid_ids)
+    done = total - len(ids_to_compute)
+    for i, sid in enumerate(ids_to_compute):
+        site = site_by_key[sid]
+        folder_path = SERVICE_FOLDERS.get(site["name"], "")
+        val = 0
+        status_str = "computed_now"
+        if folder_path and scan_directory:
+            result = scan_directory(
+                folder_path,
+                max_file_bytes=cfg["max_file_bytes"],
+                ignore_dirs=effective_ignore_dirs,
+                excluded_patterns=cfg["excluded_globs"],
+                include_lockfiles=_METRICS_SCAN_INCLUDE_LOCKFILES,
+                include_top_contributors=include_breakdown,
+            )
+            val = result.file_count if metric == "files" else result.loc_total
+            if cache_set and scan_fingerprint and folder_path:
+                fp = scan_fingerprint(
+                    folder_path,
+                    cfg["max_file_bytes"],
+                    effective_ignore_dirs,
+                    cfg["excluded_globs"],
+                    _METRICS_SCAN_INCLUDE_LOCKFILES,
+                )
+                cache_set(sid, metric, fp, val)
+            if include_breakdown:
+                with _metrics_jobs_lock:
+                    j = _metrics_jobs.get(job_id)
+                    if j and "breakdown_by_id" in j:
+                        j["breakdown_by_id"][str(sid)] = {
+                            "excluded_totals": result.excluded_totals,
+                            "top_contributors": [
+                                {"path": p, "loc_total": lt, "loc_nonempty": ln}
+                                for p, lt, ln in result.top_contributors
+                            ],
+                        }
+
+        with _metrics_jobs_lock:
+            j = _metrics_jobs.get(job_id)
+            if j:
+                j["results"][str(sid)] = val
+                j["cache_status_by_id"][str(sid)] = status_str
+                done += 1
+                j["progress"] = _round_progress(100 * done / total)
+
+    with _metrics_jobs_lock:
+        j = _metrics_jobs.get(job_id)
+        if j:
+            j["status"] = "completed"
+            j["progress"] = 100
+            dk = j.get("dedupe_key")
+            if dk and _metrics_dedupe_index.get(dk) == job_id:
+                del _metrics_dedupe_index[dk]
+    _metrics_jobs_semaphore.release()
+
+
+@app.route('/api/services/metrics/jobs', methods=['POST'])
+def create_metrics_job():
+    """
+    Create a metrics compute job. Returns job_id. Poll GET /jobs/{job_id} for status + results.
+    Dedupes identical jobs (same metric, ids, force_refresh, include_scripts).
+    """
+    if not request.is_json:
+        return jsonify({'error': 'Content-Type must be application/json'}), 400
+
+    body = request.get_json(silent=True) or {}
+    metric = body.get('metric')
+    scope = body.get('scope')
+    ids_raw = body.get('ids', [])
+    is_admin = _is_metrics_admin()
+    force_refresh = (body.get('force_refresh', False) is True) and is_admin
+    include_breakdown = (body.get('include_breakdown', False) is True) and is_admin
+    include_scripts = (body.get('include_scripts', False) is True) and is_admin
+
+    if metric not in ('files', 'loc'):
+        return jsonify({'error': 'metric must be "files" or "loc"'}), 400
+    if scope != 'ids':
+        return jsonify({'error': 'scope must be "ids"'}), 400
+
+    ids = [str(x).strip() for x in ids_raw] if isinstance(ids_raw, list) else []
+    if len(ids) == 0:
+        return jsonify({'error': 'ids cannot be empty'}), 400
+    if len(ids) > MAX_METRICS_IDS_PER_REQUEST:
+        return jsonify({'error': f'Too many ids: max {MAX_METRICS_IDS_PER_REQUEST} per request'}), 400
+
+    valid_ids = [i for i in ids if i in site_by_key]
+    if len(valid_ids) != len(ids):
+        return jsonify({'error': 'One or more ids (site_key) not found'}), 400
+
+    dedupe_key = _metrics_job_dedupe_key(
+        metric, valid_ids, force_refresh, include_scripts, include_breakdown
+    )
+    with _metrics_jobs_lock:
+        existing = _metrics_dedupe_index.get(dedupe_key)
+        if existing and existing in _metrics_jobs:
+            j = _metrics_jobs[existing]
+            if j["status"] in ("pending", "running"):
+                return jsonify({'job_id': existing})
+
+        if not _metrics_jobs_semaphore.acquire(blocking=False):
+            return jsonify({'error': 'Too many jobs running, try again later'}), 503
+
+        global _metrics_job_counter
+        _metrics_job_counter += 1
+        job_id = f"m{_metrics_job_counter}"
+
+        cfg = _METRICS_SCAN_CONFIG
+        effective_ignore_dirs = (
+            cfg["excluded_dirs"] - frozenset({"scripts"})
+            if include_scripts
+            else cfg["excluded_dirs"]
+        )
+
+        _metrics_jobs[job_id] = {
+            "job_id": job_id,
+            "dedupe_key": dedupe_key,
+            "status": "pending",
+            "progress": 0,
+            "metric": metric,
+            "valid_ids": valid_ids,
+            "force_refresh": force_refresh,
+            "include_breakdown": include_breakdown,
+            "include_scripts": include_scripts,
+            "cfg": cfg,
+            "effective_ignore_dirs": effective_ignore_dirs,
+            "results": {},
+            "cache_status_by_id": {},
+            "breakdown_by_id": {} if include_breakdown else None,
+            "computed_at": datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+        }
+        _metrics_dedupe_index[dedupe_key] = job_id
+
+    t = threading.Thread(target=_run_metrics_job, args=(job_id,))
+    t.daemon = True
+    t.start()
+
+    return jsonify({'job_id': job_id})
+
+
+@app.route('/api/services/metrics/jobs/<job_id>')
+def get_metrics_job(job_id: str):
+    """Get job status and partial results. Breakdown only for admin."""
+    with _metrics_jobs_lock:
+        job = _metrics_jobs.get(job_id)
+    if not job:
+        return jsonify({'error': 'Job not found'}), 404
+    resp: Dict[str, Any] = {
+        'job_id': job_id,
+        'status': job['status'],
+        'progress': job['progress'],
+        'metric': job['metric'],
+        'results': dict(job['results']),
+        'cache_status_by_id': dict(job['cache_status_by_id']),
+        'computed_at': job['computed_at'],
+    }
+    if job.get('breakdown_by_id') and _is_metrics_admin():
+        resp['breakdown_by_id'] = dict(job['breakdown_by_id'])
+    return jsonify(resp)
+
+
+@app.route('/api/services/metrics/compute', methods=['POST'])
+def compute_metrics_batch():
+    """
+    On-demand batch metrics compute. Compute only for provided IDs.
+    Uses cache when available (force_refresh=False). No internal paths in response.
+    Guardrails: max ids per request, concurrency limit.
+    """
+    if not request.is_json:
+        return jsonify({'error': 'Content-Type must be application/json'}), 400
+
+    body = request.get_json(silent=True) or {}
+    metric = body.get('metric')
+    scope = body.get('scope')
+    ids_raw = body.get('ids', [])
+    is_admin = _is_metrics_admin()
+    force_refresh = (body.get('force_refresh', False) is True) and is_admin
+    include_breakdown = (body.get('include_breakdown', False) is True) and is_admin
+    include_scripts = (body.get('include_scripts', False) is True) and is_admin
+
+    if metric not in ('files', 'loc'):
+        return jsonify({'error': 'metric must be "files" or "loc"'}), 400
+
+    if scope != 'ids':
+        return jsonify({'error': 'scope must be "ids"'}), 400
+
+    ids = [str(x).strip() for x in ids_raw] if isinstance(ids_raw, list) else []
+    if len(ids) == 0:
+        return jsonify({
+            'results': {},
+            'computed_at': None,
+            'cache_status_by_id': {},
+            'error': 'ids cannot be empty',
+        }), 400
+
+    if len(ids) > MAX_METRICS_IDS_PER_REQUEST:
+        return jsonify({
+            'error': f'Too many ids: max {MAX_METRICS_IDS_PER_REQUEST} per request',
+        }), 400
+
+    valid_ids = [i for i in ids if i in site_by_key]
+    if len(valid_ids) != len(ids):
+        return jsonify({'error': 'One or more ids (site_key) not found'}), 400
+
+    if not _metrics_semaphore.acquire(blocking=True, timeout=30):
+        return jsonify({'error': 'Server busy, try again'}), 503
+
+    try:
+        results: Dict[str, int] = {}
+        cache_status_by_id: Dict[str, str] = {}
+        computed_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+
+        if not scan_directory:
+            for sid in valid_ids:
+                results[str(sid)] = 0
+                cache_status_by_id[str(sid)] = 'unavailable'
+            resp = {
+                'results': results,
+                'computed_at': computed_at,
+                'cache_status_by_id': cache_status_by_id,
+            }
+            return jsonify(resp)
+
+        cfg = _METRICS_SCAN_CONFIG
+        effective_ignore_dirs = (
+            cfg["excluded_dirs"] - frozenset({"scripts"})
+            if include_scripts
+            else cfg["excluded_dirs"]
+        )
+
+        ids_to_compute: List[str] = []
+        breakdown_by_id: Dict[str, Dict[str, Any]] = {} if include_breakdown else {}
+        for sid in valid_ids:
+            site = site_by_key[sid]
+            folder_path = SERVICE_FOLDERS.get(site['name'], '')
+            if not folder_path:
+                results[str(sid)] = 0
+                cache_status_by_id[str(sid)] = 'computed_now'
+                if cache_set and scan_fingerprint:
+                    fp = scan_fingerprint(
+                        folder_path,
+                        cfg["max_file_bytes"],
+                        effective_ignore_dirs,
+                        cfg["excluded_globs"],
+                        _METRICS_SCAN_INCLUDE_LOCKFILES,
+                    )
+                    cache_set(sid, metric, fp, 0)
+                continue
+
+            if not force_refresh and not include_breakdown and cache_get and scan_fingerprint:
+                fp = scan_fingerprint(
+                    folder_path,
+                    cfg["max_file_bytes"],
+                    effective_ignore_dirs,
+                    cfg["excluded_globs"],
+                    _METRICS_SCAN_INCLUDE_LOCKFILES,
+                )
+                cached = cache_get(sid, metric, fp, METRICS_CACHE_TTL_SECONDS)
+                if cached:
+                    val, status = cached
+                    if status == 'fresh':
+                        results[str(sid)] = val
+                        cache_status_by_id[str(sid)] = status
+                        continue
+                    # status=='stale': fall through to recompute
+
+            ids_to_compute.append(sid)
+
+        for sid in ids_to_compute:
+            site = site_by_key[sid]
+            folder_path = SERVICE_FOLDERS.get(site['name'], '')
+            result = scan_directory(
+                folder_path,
+                max_file_bytes=cfg["max_file_bytes"],
+                ignore_dirs=effective_ignore_dirs,
+                excluded_patterns=cfg["excluded_globs"],
+                include_lockfiles=_METRICS_SCAN_INCLUDE_LOCKFILES,
+                include_top_contributors=include_breakdown,
+            )
+            val = result.file_count if metric == 'files' else result.loc_total
+            results[str(sid)] = val
+            cache_status_by_id[str(sid)] = 'computed_now'
+
+            if include_breakdown:
+                breakdown_by_id[str(sid)] = {
+                    'excluded_totals': result.excluded_totals,
+                    'top_contributors': [
+                        {'path': p, 'loc_total': lt, 'loc_nonempty': ln}
+                        for p, lt, ln in result.top_contributors
+                    ],
+                }
+
+            if cache_set and scan_fingerprint and folder_path:
+                fp = scan_fingerprint(
+                    folder_path,
+                    cfg["max_file_bytes"],
+                    effective_ignore_dirs,
+                    cfg["excluded_globs"],
+                    _METRICS_SCAN_INCLUDE_LOCKFILES,
+                )
+                cache_set(sid, metric, fp, val)
+
+        resp: Dict[str, Any] = {
+            'results': results,
+            'computed_at': computed_at,
+            'cache_status_by_id': cache_status_by_id,
+        }
+        if is_admin and include_breakdown and breakdown_by_id:
+            resp['breakdown_by_id'] = breakdown_by_id
+        return jsonify(resp)
+    finally:
+        _metrics_semaphore.release()
+
+
+@app.route('/debug_health/<path:site_key>')
+def debug_health(site_key: str):
     """
     Diagnostic endpoint to debug health check issues.
-    
     Returns detailed information about health check process.
     """
-    if not (0 <= idx < len(sites)):
-        return jsonify({'error': 'Invalid index'}), 400
-    
-    site = sites[idx]
+    site = site_by_key.get(site_key)
+    if not site:
+        return jsonify({'error': 'Invalid site_key'}), 400
     service_name = site['name']
     status_url = site.get('localhost_url') or site['url']
     
@@ -571,21 +1534,17 @@ def kill_process_by_port(port: int) -> Tuple[bool, List[int]]:
             return False, []
 
 
-@app.route('/kill_service/<int:idx>', methods=['POST'])
-def kill_service(idx):
+@app.route('/kill_service/<path:site_key>', methods=['POST'])
+def kill_service(site_key: str):
     """
-    Kill a service by its index.
-    
-    Uses PID-first approach:
-    1. Try to kill by saved PID (process tree)
-    2. Fall back to killing by port if no PID file exists
-    3. Treat "nothing to kill" as success (already offline)
+    Kill a service by its site_key.
+    Uses PID-first approach, then port-based fallback.
     """
     try:
-        if not (0 <= idx < len(sites)):
-            return jsonify({'success': False, 'error': 'Invalid service index'}), 400
-        
-        service_name = sites[idx]['name']
+        site = site_by_key.get(site_key)
+        if not site:
+            return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
+        service_name = site['name']
         port = SERVICE_PORTS.get(service_name)
         
         if not port:
@@ -663,24 +1622,23 @@ def kill_service(idx):
             })
     
     except Exception as e:
-        logging.error(f"Error in kill_service for index {idx}: {e}", exc_info=True)
+        logging.error(f"Error in kill_service for {site_key}: {e}", exc_info=True)
         return jsonify({
             'success': False,
             'error': f'Internal error: {str(e)}'
         }), 500
 
 
-@app.route('/start_service/<int:idx>', methods=['POST'])
-def start_service(idx):
+@app.route('/start_service/<path:site_key>', methods=['POST'])
+def start_service(site_key: str):
     """
     Start a service by running its .bat file.
-    
     Uses shared utility function for robust launching with proper PID tracking.
     """
-    if not (0 <= idx < len(sites)):
-        return jsonify({'success': False, 'error': 'Invalid service index'}), 400
-    
-    service_name = sites[idx]['name']
+    site = site_by_key.get(site_key)
+    if not site:
+        return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
+    service_name = site['name']
     bat_file = SERVICE_BAT_FILES.get(service_name)
     port = SERVICE_PORTS.get(service_name)
     
@@ -708,9 +1666,26 @@ def start_service(idx):
     try:
         logging.info(f"Start request for {service_name} using {bat_file}")
         
-        # Determine wait time for Docker services
+        # Docker services (Summary Engine & Trading Video Library) require Docker Desktop
         is_docker_service = service_name in ["Trading Video Library", "Summary Engine"]
-        wait_time = 30 if is_docker_service else 5
+        
+        # For Docker services, ensure Docker Desktop is running first
+        if is_docker_service:
+            logging.info(f"Checking Docker availability for {service_name}...")
+            docker_ready, docker_message = ensure_docker_running()
+            
+            if not docker_ready:
+                logging.error(f"Docker check failed for {service_name}: {docker_message}")
+                return jsonify({
+                    'success': False,
+                    'error': f'{service_name} requires Docker Desktop. {docker_message}',
+                    'docker_error': True
+                }), 503
+            
+            logging.info(f"Docker is ready: {docker_message}")
+            wait_time = 90  # docker compose up --build can take 1–2 min
+        else:
+            wait_time = 5
         
         if UTILS_AVAILABLE:
             # Use shared utility for robust launching
@@ -727,7 +1702,7 @@ def start_service(idx):
                 time.sleep(wait_time)
                 
                 # Verify service is actually running
-                status_url = sites[idx].get('localhost_url') or sites[idx]['url']
+                status_url = site.get('localhost_url') or site['url']
                 status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
                 
                 return jsonify({
@@ -745,6 +1720,7 @@ def start_service(idx):
                 }), 500
         else:
             # Fallback implementation (no PID tracking)
+            # Note: Docker check already done above for Docker services
             bat_dir = os.path.dirname(bat_file)
             bat_filename = os.path.basename(bat_file)
             
@@ -756,7 +1732,7 @@ def start_service(idx):
             
             # Wait and verify for fallback too
             time.sleep(wait_time)
-            status_url = sites[idx].get('localhost_url') or sites[idx]['url']
+            status_url = site.get('localhost_url') or site['url']
             status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
             
             return jsonify({
@@ -773,18 +1749,16 @@ def start_service(idx):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
-@app.route('/get_service_pids/<int:idx>')
-def get_service_pids(idx):
+@app.route('/get_service_pids/<path:site_key>')
+def get_service_pids(site_key: str):
     """
     Get PIDs for a service based on its port.
-    
-    Returns:
-        JSON with PIDs and port status
+    Returns JSON with PIDs and port status.
     """
-    if not (0 <= idx < len(sites)):
-        return jsonify({'success': False, 'error': 'Invalid service index'}), 400
-    
-    service_name = sites[idx]['name']
+    site = site_by_key.get(site_key)
+    if not site:
+        return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
+    service_name = site['name']
     port = SERVICE_PORTS.get(service_name)
     
     if not port:
@@ -807,18 +1781,16 @@ def get_service_pids(idx):
     })
 
 
-@app.route('/open_folder/<int:idx>', methods=['POST'])
-def open_folder(idx):
+@app.route('/open_folder/<path:site_key>', methods=['POST'])
+def open_folder(site_key: str):
     """
     Open the service's folder in Windows File Explorer.
-    
-    Returns:
-        JSON with success status
+    Returns JSON with success status.
     """
-    if not (0 <= idx < len(sites)):
-        return jsonify({'success': False, 'error': 'Invalid service index'}), 400
-    
-    service_name = sites[idx]['name']
+    site = site_by_key.get(site_key)
+    if not site:
+        return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
+    service_name = site['name']
     folder_path = SERVICE_FOLDERS.get(service_name, '')
     
     if not folder_path:
@@ -841,18 +1813,16 @@ def open_folder(idx):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
-@app.route('/get_folder_path/<int:idx>')
-def get_folder_path(idx):
+@app.route('/get_folder_path/<path:site_key>')
+def get_folder_path(site_key: str):
     """
     Get the full folder path for a service.
-    
-    Returns:
-        JSON with the folder path
+    Returns JSON with the folder path.
     """
-    if not (0 <= idx < len(sites)):
-        return jsonify({'success': False, 'error': 'Invalid service index'}), 400
-    
-    service_name = sites[idx]['name']
+    site = site_by_key.get(site_key)
+    if not site:
+        return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
+    service_name = site['name']
     folder_path = SERVICE_FOLDERS.get(service_name, '')
     
     if not folder_path:
@@ -865,28 +1835,42 @@ def get_folder_path(idx):
     })
 
 
-@app.route('/reboot_service/<int:idx>', methods=['POST'])
-def reboot_service(idx):
+@app.route('/reboot_service/<path:site_key>', methods=['POST'])
+def reboot_service(site_key: str):
     """
     Reboot a service: kill it, then start it.
-    
-    Uses PID-based kill for reliability.
-    Returns:
-        JSON with reboot status
+    Uses PID-based kill for reliability. Returns JSON with reboot status.
     """
     try:
-        if not (0 <= idx < len(sites)):
-            return jsonify({'success': False, 'error': 'Invalid service index'}), 400
-        
-        service_name = sites[idx]['name']
+        site = site_by_key.get(site_key)
+        if not site:
+            return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
+        service_name = site['name']
         port = SERVICE_PORTS.get(service_name)
         bat_file = SERVICE_BAT_FILES.get(service_name)
         
         logging.info(f"Reboot request for {service_name}")
         
-        # Determine wait time for Docker services
+        # Determine wait time for Docker services (Summary Engine & Trading Video Library require Docker)
         is_docker_service = service_name in ["Trading Video Library", "Summary Engine"]
-        wait_time = 30 if is_docker_service else 5
+        
+        # For Docker services, ensure Docker Desktop is running first
+        if is_docker_service:
+            logging.info(f"Checking Docker availability for {service_name}...")
+            docker_ready, docker_message = ensure_docker_running()
+            
+            if not docker_ready:
+                logging.error(f"Docker check failed for {service_name}: {docker_message}")
+                return jsonify({
+                    'success': False,
+                    'error': f'{service_name} requires Docker Desktop. {docker_message}',
+                    'docker_error': True
+                }), 503
+            
+            logging.info(f"Docker is ready: {docker_message}")
+            wait_time = 90  # docker compose up --build can take 1–2 min; wait before health check
+        else:
+            wait_time = 5
         
         # STEP 1: Kill the service (PID-first, then port-based)
         killed_pids = []
@@ -954,6 +1938,18 @@ def reboot_service(idx):
                 'error': f'Cannot reboot: .bat file not found for {service_name}'
             }), 404
         
+        # For Docker services, ensure Docker Desktop is running (if not already checked)
+        if is_docker_service:
+            # Re-check Docker in case it was stopped during kill
+            docker_ready, docker_message = ensure_docker_running()
+            if not docker_ready:
+                logging.error(f"Docker check failed during reboot for {service_name}: {docker_message}")
+                return jsonify({
+                    'success': False,
+                    'error': f'{service_name} requires Docker Desktop. {docker_message}',
+                    'docker_error': True
+                }), 503
+        
         if UTILS_AVAILABLE:
             process = launch_bat_file(bat_file, service_name)
             if process:
@@ -965,7 +1961,7 @@ def reboot_service(idx):
                 time.sleep(wait_time)
                 
                 # Verify service is actually running
-                status_url = sites[idx].get('localhost_url') or sites[idx]['url']
+                status_url = site.get('localhost_url') or site['url']
                 status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
                 
                 logging.info(f"Rebooted {service_name} - Killed PIDs: {killed_pids}, New PID: {pid}, Status: {status}")
@@ -985,6 +1981,7 @@ def reboot_service(idx):
                 }), 500
         else:
             # Fallback
+            # Note: Docker check already done above for Docker services
             bat_dir = os.path.dirname(bat_file)
             bat_filename = os.path.basename(bat_file)
             cmd = f'start "{service_name}" cmd /k "cd /d "{bat_dir}" && {bat_filename}"'
@@ -992,7 +1989,7 @@ def reboot_service(idx):
             
             # Wait and verify
             time.sleep(wait_time)
-            status_url = sites[idx].get('localhost_url') or sites[idx]['url']
+            status_url = site.get('localhost_url') or site['url']
             status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
             
             logging.info(f"Rebooted {service_name} - Killed PIDs: {killed_pids}, Status: {status}")
@@ -1007,7 +2004,7 @@ def reboot_service(idx):
             })
     
     except Exception as e:
-        logging.error(f"Error in reboot_service for index {idx}: {e}", exc_info=True)
+        logging.error(f"Error in reboot_service for {site_key}: {e}", exc_info=True)
         return jsonify({
             'success': False,
             'error': f'Internal error: {str(e)}'
@@ -1080,4 +2077,17 @@ def relaunch():
 
 
 if __name__ == '__main__':
-    app.run(host='127.0.0.1', port=8006, debug=False, use_reloader=False)
+    port = int(os.getenv("PORT", "8006"))
+    try:
+        print(f"[INFO] Service Dashboard starting on http://127.0.0.1:{port}")
+        app.run(host='127.0.0.1', port=port, debug=False, use_reloader=False, threaded=True)
+    except OSError as e:
+        if "10048" in str(e) or "address already in use" in str(e).lower():
+            print(f"[ERROR] Port {port} is already in use. Stop the other process or use PORT=8007 python debug.py")
+        else:
+            print(f"[ERROR] Failed to start: {e}")
+        sys.exit(1)
+    except Exception as e:
+        logging.exception("Service Dashboard crashed")
+        print(f"[ERROR] {e}")
+        sys.exit(1)
