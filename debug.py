@@ -7,6 +7,7 @@ Displays service status and provides Kill/Launch controls per service.
 Uses shared utilities for robust process management with PID tracking.
 """
 
+import base64
 import os
 import re
 import json
@@ -21,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import requests
 from flask import Flask, redirect, render_template, request, session, url_for
-from flask import jsonify
+from flask import jsonify, Response
 from werkzeug.exceptions import RequestEntityTooLarge
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -150,6 +151,36 @@ except ImportError:
 app = Flask(__name__, template_folder=os.path.join(os.path.dirname(__file__), 'templates'))
 app.secret_key = os.getenv("FLASK_SECRET_KEY", os.getenv("METRICS_ADMIN_KEY", "dev-secret-change-me"))
 
+# Debug page auth: username/password (override via DEBUG_USER / DEBUG_PASSWORD in .env)
+DEBUG_USER = os.getenv("DEBUG_USER", "kkk")
+DEBUG_PASSWORD = os.getenv("DEBUG_PASSWORD", "kk")
+
+
+def _check_debug_auth() -> bool:
+    """Return True if request has valid Basic Auth for the debug dashboard."""
+    auth = request.headers.get("Authorization")
+    if not auth or not auth.startswith("Basic "):
+        return False
+    try:
+        raw = base64.b64decode(auth[6:].strip()).decode("utf-8")
+        u, _, p = raw.partition(":")
+        return u == DEBUG_USER and p == DEBUG_PASSWORD
+    except Exception:
+        return False
+
+
+@app.before_request
+def require_debug_auth():
+    """Require HTTP Basic Auth (username kkk / password kk by default) for all routes."""
+    if _check_debug_auth():
+        return None
+    return Response(
+        "Authentication required",
+        status=401,
+        headers={"WWW-Authenticate": "Basic realm=\"Debug Dashboard\""},
+    )
+
+
 # Limit request body size to prevent MemoryError (default is 10MB, reduce to 1MB)
 app.config['MAX_CONTENT_LENGTH'] = 1 * 1024 * 1024  # 1 MB
 
@@ -211,6 +242,8 @@ SERVICE_FOLDERS = {
     "Trading Video Library": BASE_DIR + r"\Trading Video Library",
     "Summary Engine": BASE_DIR + r"\SummaryEngine",
     "VizLab": BASE_DIR + r"\VizLab",
+    "Order Flow Website": BASE_DIR + r"\Order Flow Website",
+    "CTA Outreach": BASE_DIR + r"\CTA",
 }
 
 # Explicit docker-compose.yml paths (absolute) for Docker services
@@ -242,6 +275,7 @@ SERVICE_BAT_FILES = {
     "Trading Video Library": BASE_DIR + r"\Trading Video Library\start_docker.bat",
     "Summary Engine": BASE_DIR + r"\SummaryEngine\start_docker.bat",
     "VizLab": BASE_DIR + r"\VizLab\reboot_vizlab.bat",
+    "CTA Outreach": BASE_DIR + r"\CTA\reboot_cta.bat",
 }
 
 # Map service names to their ports for killing processes
@@ -267,6 +301,8 @@ SERVICE_PORTS = {
     "Trading Video Library": 3003,
     "Summary Engine": 3001,
     "VizLab": 8011,
+    "Order Flow Website": 8012,
+    "CTA Outreach": 3004,
 }
 
 def _count_project_stats(folder_path: str) -> Tuple[int, int]:
@@ -328,10 +364,12 @@ sites = [
     {"name": "Agent Control Center",        "url": "https://agents.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8007", "description": "AI agent management and control interface"},
     {"name": "Almanac",                     "url": "https://almanac.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8072", "description": "Trading almanac with historical market patterns"},
     {"name": "Compare Tearsheets",          "url": "https://compare-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8077", "description": "Compare multiple tearsheets side by side"},
+    {"name": "CTA Outreach",                "url": "http://localhost:3004", "localhost_url": "http://127.0.0.1:3004", "description": "CTA lead management with drag-and-drop workflow board"},
     {"name": "ES Options",                  "url": "https://options.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8081", "description": "ES options data and analysis dashboard"},
     {"name": "Filtered Articles",           "url": "https://internal.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8065", "description": "Internal article sharing and filtering system"},
     {"name": "Homepage",                    "url": "https://home.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8005", "description": "Main homepage dashboard with service links"},
     # {"name": "Price Dashboard",             "url": "https://p.fast-ticker.com", "localhost_url": "http://127.0.0.1:8002", "description": "Real-time price dashboard with market data visualization"},
+    {"name": "Order Flow Website",         "url": "http://localhost:8012", "localhost_url": "http://127.0.0.1:8012", "description": "Trading journal with daily video upload and clip generation"},
     {"name": "QuantLab Monitor",            "url": "https://quantlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8501", "description": "QuantLab monitoring dashboard for trading strategies"},
     {"name": "Sector RRG",                  "url": "https://sector.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8003", "description": "Sector relative strength and rotation analysis"},
     {"name": "Sector Ratio",                "url": "https://secratio.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8080", "description": "Sector ratio service for market data processing"},
@@ -340,7 +378,7 @@ sites = [
     {"name": "TGM Tearsheet",               "url": "https://tgm-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8075", "description": "TGM trading tearsheet generator and viewer"},
     {"name": "TCP Tearsheet",               "url": "https://tcp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8078", "description": "TCP trading tearsheet generator and viewer"},
     {"name": "TKP Tearsheet",               "url": "https://tkp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8076", "description": "TKP trading tearsheet generator and viewer"},
-    {"name": "Trading Video Library",       "url": "https://trading-video-library.hcresearch.ltd", "localhost_url": "http://127.0.0.1:3003", "description": "Trading video library with upload and management features"},
+    {"name": "Trading Video Library",       "url": "https://tvl.hcresearch.ltd", "localhost_url": "http://127.0.0.1:3003", "description": "Trading video library with upload and management features"},
     {"name": "VizLab",                      "url": "https://vizlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8011", "description": "3D quantitative data visualization platform"},
     {"name": "Y&Q Tearsheet",               "url": "https://yq-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8071", "description": "Y&Q trading tearsheet generator and viewer"},
 ]
