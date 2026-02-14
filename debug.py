@@ -241,6 +241,7 @@ SERVICE_FOLDERS = {
     # Docker services: point to ROOT where docker-compose.yml lives, not frontend subfolder
     "Trading Video Library": BASE_DIR + r"\Trading Video Library",
     "Summary Engine": BASE_DIR + r"\SummaryEngine",
+    "SriPNL": BASE_DIR + r"\SriPNL",
     "VizLab": BASE_DIR + r"\VizLab",
     "Order Flow Website": BASE_DIR + r"\Order Flow Website",
     "CTA Outreach": BASE_DIR + r"\CTA",
@@ -296,6 +297,7 @@ SERVICE_PORTS = {
     "Almanac": 8072,
     "Strategy Optimizer": 8004,
     "Sector Ratio": 8080,
+    "SriPNL": 7878,
     "AGM Allocation": 1001,
     "Agent Control Center": 8007,
     "Trading Video Library": 3003,
@@ -373,6 +375,7 @@ sites = [
     {"name": "QuantLab Monitor",            "url": "https://quantlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8501", "description": "QuantLab monitoring dashboard for trading strategies"},
     {"name": "Sector RRG",                  "url": "https://sector.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8003", "description": "Sector relative strength and rotation analysis"},
     {"name": "Sector Ratio",                "url": "https://secratio.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8080", "description": "Sector ratio service for market data processing"},
+    {"name": "SriPNL",                      "url": "https://amf.hcresearch.ltd", "localhost_url": "http://127.0.0.1:7878", "description": "MNQ strategy report dashboard and PnL metrics"},
     {"name": "Strategy Optimizer",          "url": "https://optimizer.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8004", "description": "Strategy optimization and backtesting tool"},
     {"name": "Summary Engine",              "url": "https://summary.hcresearch.ltd", "localhost_url": "http://127.0.0.1:3001", "description": "Automated content summarization and analysis engine"},
     {"name": "TGM Tearsheet",               "url": "https://tgm-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8075", "description": "TGM trading tearsheet generator and viewer"},
