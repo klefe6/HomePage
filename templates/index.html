@@ -96,6 +96,41 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .metrics-cell { color: #333; }
+    .metrics-cell.metrics-empty { color: #999; }
+    .metrics-header-clickable {
+      cursor: pointer;
+      user-select: none;
+    }
+    .metrics-header-clickable:hover { background-color: #45a049 !important; }
+    .metrics-header-clickable.computing { cursor: wait; opacity: 0.8; }
+    .metrics-header-clickable .spinner {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      border: 2px solid rgba(255,255,255,0.4);
+      border-top-color: white;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      vertical-align: middle;
+      margin-left: 4px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .metrics-refresh-btn {
+      margin-left: 4px;
+      padding: 1px 4px;
+      font-size: 0.9em;
+      background: rgba(255,255,255,0.3);
+      border: 1px solid rgba(255,255,255,0.5);
+      border-radius: 3px;
+      cursor: pointer;
+      color: inherit;
+      vertical-align: middle;
+    }
+    .metrics-refresh-btn:hover {
+      background: rgba(255,255,255,0.5);
+    }
+    .metrics-refresh-btn:disabled { cursor: wait; opacity: 0.7; }
     
     @media (max-width: 1200px) {
       .description-cell {
@@ -120,6 +155,8 @@
         <th class="sortable" data-sort="index">#</th>
         <th class="sortable" data-sort="name">Name</th>
         <th class="sortable" data-sort="description">Description</th>
+        <th id="th-files" class="sortable metrics-header-clickable" data-metric="files" data-sort="files" title="Click to compute"><span class="metrics-header-text">Files</span>{% if is_metrics_admin | default(false) %} <button type="button" class="metrics-refresh-btn" data-metric="files" title="Refresh metrics" aria-label="Refresh metrics">⟳</button>{% endif %}</th>
+        <th id="th-loc" class="sortable metrics-header-clickable" data-metric="loc" data-sort="loc" title="Click to compute"><span class="metrics-header-text">LOC</span>{% if is_metrics_admin | default(false) %} <button type="button" class="metrics-refresh-btn" data-metric="loc" title="Refresh metrics" aria-label="Refresh metrics">⟳</button>{% endif %}</th>
         <th class="sortable" data-sort="url">URL</th>
         <th class="sortable" data-sort="localhost_url">Local URL</th>
         <th>Local</th>
@@ -128,46 +165,50 @@
         <th>Start</th>
         <th>Reboot</th>
         <th class="sortable" data-sort="status">Status</th>
+        <th>Last checked</th>
         <th class="sortable" data-sort="since">Since</th>
       </tr>
     </thead>
     <tbody>
       {% for site in sites %}
-      <tr id="row-{{ site.bat_index }}"
+      <tr id="row-{{ site.site_key }}" data-site-key="{{ site.site_key }}"
           class="{{ 'online' if site.status=='Online' else 'offline' }}">
         <td>{{ loop.index }}</td>
         <td><strong>{{ site.name }}</strong></td>
         <td class="description-cell" title="{{ site.description }}">{{ site.description }}</td>
+        <td id="files-{{ site.site_key }}" class="metrics-cell metrics-empty" data-site-key="{{ site.site_key }}">—</td>
+        <td id="loc-{{ site.site_key }}" class="metrics-cell metrics-empty" data-site-key="{{ site.site_key }}">—</td>
         <td><a href="{{ site.url }}" target="_blank">{{ site.url }}</a></td>
         <td>{% if site.localhost_url %}<a href="{{ site.localhost_url }}" target="_blank">{{ site.localhost_url }}</a>{% else %}-{% endif %}</td>
         <td style="text-align: center; white-space: nowrap;">
-          <button onclick="openFolder({{ site.bat_index }})" 
+          <button onclick="openFolder('{{ site.site_key }}')" 
                   class="folder-action-btn"
                   title="Open folder">📂</button>
-          <button onclick="copyFolderPath({{ site.bat_index }})" 
+          <button onclick="copyFolderPath('{{ site.site_key }}')" 
                   class="folder-action-btn"
                   title="Copy folder path">📋</button>
         </td>
-        <td id="pids-{{ site.bat_index }}" class="pid-display">-</td>
+        <td id="pids-{{ site.site_key }}" class="pid-display">-</td>
         <td>
-          <button id="kill-btn-{{ site.bat_index }}" 
+          <button id="kill-btn-{{ site.site_key }}" 
                   class="btn-kill"
-                  onclick="killService({{ site.bat_index }})">Kill</button>
+                  onclick="killService('{{ site.site_key }}')">Kill</button>
         </td>
         <td>
-          <button id="start-btn-{{ site.bat_index }}"
+          <button id="start-btn-{{ site.site_key }}"
                   class="btn-start" 
-                  onclick="startService({{ site.bat_index }})">Start</button>
+                  onclick="startService('{{ site.site_key }}')">Start</button>
         </td>
         <td>
-          <button id="reboot-btn-{{ site.bat_index }}"
+          <button id="reboot-btn-{{ site.site_key }}"
                   class="btn-reboot" 
-                  onclick="rebootService({{ site.bat_index }})">Reboot</button>
+                  onclick="rebootService('{{ site.site_key }}')">Reboot</button>
         </td>
-        <td id="status-{{ site.bat_index }}" 
+        <td id="status-{{ site.site_key }}" 
             class="{{ 'status-online' if site.status=='Online' else 'status-offline' }}">
           {{ site.status }}
         </td>
+        <td id="last-checked-{{ site.site_key }}" class="last-checked-cell">—</td>
         <td>{{ site.since }}</td>
       </tr>
       {% endfor %}
@@ -179,6 +220,7 @@
     <ul>
       <li><span style="color: #008000; font-weight: bold;">Green row</span> = Service is online</li>
       <li><span style="color: #cc0000; font-weight: bold;">Red row</span> = Service is offline</li>
+      <li><strong>Files/LOC</strong> = Click column header to compute (approx). Sortable after load. Admin: ⟳ refreshes with force_refresh.</li>
       <li><strong>PID(s)</strong> = Process IDs using the service's port</li>
       <li><strong>Kill</strong> = Terminate the service and all child processes</li>
       <li><strong>Start</strong> = Launch the service using its .bat file</li>
@@ -190,12 +232,17 @@
     </p>
   </div>
 
+  <div id="diagnostics-panel" style="margin-top: 16px; padding: 12px; background-color: #f8f9fa; border: 1px solid #dee2e6; border-radius: 4px; font-family: monospace; font-size: 0.85em;">
+    <strong>Diagnostics</strong>
+    <div id="diagnostics-content">—</div>
+  </div>
+
   <script>
-    // Read & parse the JSON from the <script type="application/json">
-    const sitesConfig = JSON.parse(
+    // Mutable so we can refresh from /sites_config.json without breaking sorting/counters
+    let sitesConfig = JSON.parse(
       document.getElementById('sites-config').textContent
     );
-    
+
     // Table sorting state
     let currentSort = { column: 'name', direction: 'asc' }; // Default: alphabetical by name
     
@@ -229,9 +276,8 @@
         
         switch(column) {
           case 'index':
-            // Sort by original index (bat_index)
-            aVal = parseInt(a.id.replace('row-', ''));
-            bVal = parseInt(b.id.replace('row-', ''));
+            aVal = a.id.replace('row-', '');
+            bVal = b.id.replace('row-', '');
             break;
           case 'name':
             aVal = a.cells[1].textContent.trim();
@@ -241,19 +287,27 @@
             aVal = a.cells[2].textContent.trim();
             bVal = b.cells[2].textContent.trim();
             break;
+          case 'files':
+            aVal = parseInt(a.cells[3].textContent.replace(/,/g, '')) || 0;
+            bVal = parseInt(b.cells[3].textContent.replace(/,/g, '')) || 0;
+            break;
+          case 'loc':
+            aVal = parseInt(a.cells[4].textContent.replace(/,/g, '')) || 0;
+            bVal = parseInt(b.cells[4].textContent.replace(/,/g, '')) || 0;
+            break;
           case 'url':
-            aVal = a.cells[3].querySelector('a')?.href || a.cells[3].textContent.trim();
-            bVal = b.cells[3].querySelector('a')?.href || b.cells[3].textContent.trim();
+            aVal = a.cells[5].querySelector('a')?.href || a.cells[5].textContent.trim();
+            bVal = b.cells[5].querySelector('a')?.href || b.cells[5].textContent.trim();
             break;
           case 'localhost_url':
-            const aLink = a.cells[4].querySelector('a');
-            const bLink = b.cells[4].querySelector('a');
+            const aLink = a.cells[6].querySelector('a');
+            const bLink = b.cells[6].querySelector('a');
             aVal = aLink ? aLink.href : '-';
             bVal = bLink ? bLink.href : '-';
             break;
           case 'pids':
-            aVal = a.cells[6].textContent.trim();
-            bVal = b.cells[6].textContent.trim();
+            aVal = a.cells[8].textContent.trim();
+            bVal = b.cells[8].textContent.trim();
             // Try to parse as numbers for numeric sorting
             const aNum = parseInt(aVal);
             const bNum = parseInt(bVal);
@@ -263,15 +317,15 @@
             }
             break;
           case 'status':
-            aVal = a.cells[10].textContent.trim();
-            bVal = b.cells[10].textContent.trim();
+            aVal = a.cells[12].textContent.trim();
+            bVal = b.cells[12].textContent.trim();
             // Sort Online before Offline
             if (aVal === 'Online' && bVal === 'Offline') return -1;
             if (aVal === 'Offline' && bVal === 'Online') return 1;
             break;
           case 'since':
-            aVal = a.cells[11].textContent.trim();
-            bVal = b.cells[11].textContent.trim();
+            aVal = a.cells[14].textContent.trim();
+            bVal = b.cells[14].textContent.trim();
             break;
           default:
             return 0;
@@ -299,9 +353,149 @@
       });
     }
     
-    // Add click handlers to sortable headers
+    // Metrics: compute on header click for visible rows (no initial load)
+    let metricsComputing = false;
+    let filesLoaded = false;
+    let locLoaded = false;
+
+    function getVisibleRowIds() {
+      const rows = document.querySelectorAll('#services-table tbody tr');
+      return Array.from(rows).map(function(r) { return r.id.replace('row-', ''); }).filter(Boolean);
+    }
+
+    async function computeMetrics(metric, forceRefresh = false) {
+      if (metricsComputing) return;
+      const ids = getVisibleRowIds();
+      if (ids.length === 0) return;
+
+      metricsComputing = true;
+      const th = document.getElementById('th-' + metric);
+      const cellIdx = metric === 'files' ? 3 : 4;
+      const refreshBtn = th.querySelector('.metrics-refresh-btn');
+      th.classList.add('computing');
+      let spinner = th.querySelector('.spinner');
+      if (!spinner) {
+        spinner = document.createElement('span');
+        spinner.className = 'spinner';
+        th.appendChild(spinner);
+      }
+      if (refreshBtn) refreshBtn.disabled = true;
+      th.title = 'Computing...';
+
+      const rows = document.querySelectorAll('#services-table tbody tr');
+      rows.forEach(function(r) {
+        var sk = r.id.replace('row-', '');
+        if (ids.indexOf(sk) !== -1) {
+          r.cells[cellIdx].textContent = '...';
+          r.cells[cellIdx].classList.add('metrics-loading');
+        }
+      });
+
+      function updateCellsFromJob(data) {
+        if (data.results) {
+          Object.keys(data.results).forEach(sid => {
+            const cell = document.getElementById(metric === 'files' ? 'files-' + sid : 'loc-' + sid);
+            if (cell) {
+              const val = data.results[sid];
+              cell.textContent = metric === 'files' ? String(val) : (val >= 0 ? val.toLocaleString() : '—');
+              cell.classList.remove('metrics-empty', 'metrics-loading');
+            }
+          });
+        }
+      }
+
+      try {
+        const createResp = await fetch('/api/services/metrics/jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ metric, scope: 'ids', ids, force_refresh: forceRefresh })
+        });
+        const createData = await createResp.json();
+        if (createData.error) {
+          rows.forEach(function(r) {
+            var sk = r.id.replace('row-', '');
+            if (ids.indexOf(sk) !== -1) { r.cells[cellIdx].textContent = '—'; r.cells[cellIdx].classList.remove('metrics-loading'); }
+          });
+          metricsComputing = false;
+          th.classList.remove('computing');
+          th.querySelector('.spinner')?.remove();
+          if (refreshBtn) refreshBtn.disabled = false;
+          th.title = 'Click to compute';
+          document.querySelectorAll('#services-table tbody tr').forEach(r => r.cells[cellIdx]?.classList.remove('metrics-loading'));
+          return;
+        }
+        const jobId = createData.job_id;
+
+        const poll = async () => {
+          const jobResp = await fetch('/api/services/metrics/jobs/' + jobId);
+          const jobData = await jobResp.json();
+          updateCellsFromJob(jobData);
+          if (jobData.status === 'completed') {
+            if (metric === 'files') filesLoaded = true; else locLoaded = true;
+            return true;
+          }
+          return false;
+        };
+
+        const maxPolls = 1000;
+        let polls = 0;
+        while (!(await poll()) && polls < maxPolls) {
+          polls++;
+          await new Promise(r => setTimeout(r, 300));
+        }
+      } catch (err) {
+        rows.forEach(function(r) {
+          var sk = r.id.replace('row-', '');
+          if (ids.indexOf(sk) !== -1) {
+            r.cells[cellIdx].textContent = '—';
+            r.cells[cellIdx].classList.remove('metrics-loading');
+          }
+        });
+      }
+
+      th.classList.remove('computing');
+      th.querySelector('.spinner')?.remove();
+      if (refreshBtn) refreshBtn.disabled = false;
+      th.title = (metric === 'files' ? filesLoaded : locLoaded) ? 'Click to sort' : 'Click to compute';
+      document.querySelectorAll('#services-table tbody tr').forEach(r => {
+        r.cells[cellIdx]?.classList.remove('metrics-loading');
+      });
+      metricsComputing = false;
+    }
+
+    function handleMetricsHeaderClick(metric) {
+      const loaded = metric === 'files' ? filesLoaded : locLoaded;
+      if (metricsComputing) return;
+      if (loaded) {
+        const direction = (currentSort.column === metric && currentSort.direction === 'asc') ? 'desc' : 'asc';
+        sortTable(metric, direction);
+      } else {
+        computeMetrics(metric);
+      }
+    }
+
     document.addEventListener('DOMContentLoaded', function() {
-      document.querySelectorAll('th.sortable').forEach(header => {
+      document.getElementById('th-files').addEventListener('click', (e) => {
+        if (e.target.closest('.metrics-refresh-btn')) return;
+        handleMetricsHeaderClick('files');
+      });
+      document.getElementById('th-loc').addEventListener('click', (e) => {
+        if (e.target.closest('.metrics-refresh-btn')) return;
+        handleMetricsHeaderClick('loc');
+      });
+      document.querySelectorAll('.metrics-refresh-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          const m = btn.getAttribute('data-metric');
+          if (m) computeMetrics(m, true);
+        });
+      });
+    });
+
+    // Add click handlers to sortable headers (excluding metrics headers - they have their own)
+    document.addEventListener('DOMContentLoaded', function() {
+      document.querySelectorAll('th.sortable:not(.metrics-header-clickable)').forEach(header => {
         header.addEventListener('click', function() {
           const column = this.getAttribute('data-sort');
           // Toggle direction if clicking same column, otherwise default to asc
@@ -313,77 +507,164 @@
       });
     });
 
-    // Two-strike counters
+    // Two-strike counters keyed by site_key
     const counters = {};
-    sitesConfig.forEach(s => counters[s.index] = { success: 0, failure: 0 });
+    sitesConfig.forEach(function(s) { counters[s.site_key] = { success: 0, failure: 0 }; });
 
-    // Check one site
-    async function checkSite(idx) {
+    // Diagnostics: config refresh and per-site poll/error tracking
+    var lastConfigRefreshTime = null;
+    var lastPollBySite = {};
+    var errorCountBySite = {};
+    var lastErrorBySite = {};
+
+    function renderDiagnostics() {
+      var lines = [];
+      lines.push('sitesConfig count: ' + sitesConfig.length);
+      lines.push('Last config refresh: ' + (lastConfigRefreshTime ? lastConfigRefreshTime.toLocaleTimeString() : '—'));
+      lines.push('');
+      sitesConfig.forEach(function(s) {
+        var sk = s.site_key;
+        var lastPoll = lastPollBySite[sk] ? lastPollBySite[sk].toLocaleTimeString() : '—';
+        var errCount = errorCountBySite[sk] || 0;
+        var lastErr = (lastErrorBySite[sk] || '—').substring(0, 60);
+        if (lastErrorBySite[sk] && lastErrorBySite[sk].length > 60) lastErr += '…';
+        lines.push(sk + ': lastPoll=' + lastPoll + ' errors=' + errCount + ' lastErr=' + lastErr);
+      });
+      var el = document.getElementById('diagnostics-content');
+      if (el) el.textContent = lines.join('\n');
+    }
+
+    function setLastChecked(siteKey, text) {
+      var el = document.getElementById('last-checked-' + siteKey);
+      if (el) el.textContent = text;
+    }
+
+    function getSiteByKey(siteKey) {
+      return sitesConfig.find(function(s) { return s.site_key === siteKey; }) || { site_key: siteKey, url: '' };
+    }
+
+    // Check one site (site = { site_key, url } from sitesConfig; no special-cases)
+    async function checkSite(site) {
+      var sk = site.site_key;
+      var row = document.getElementById('row-' + sk);
+      var name = row ? row.cells[1].textContent.trim() : '';
       try {
-        const resp = await fetch(`/check_site/${idx}`);
-        const { bat_index, status } = await resp.json();
+        var resp = await fetch('/check_site/' + encodeURIComponent(sk));
+        var data = await resp.json();
+        var site_key = data.site_key;
+        var status = data.status;
+
+        var rowEl = document.getElementById('row-' + site_key);
+        var cell = document.getElementById('status-' + site_key);
 
         if (status === 'Online') {
-          counters[bat_index].success++;
-          counters[bat_index].failure = 0;
+          counters[site_key].success++;
+          counters[site_key].failure = 0;
+          if (counters[site_key].success >= 1) {
+            if (rowEl) rowEl.className = 'online';
+            if (cell) { cell.textContent = 'Online'; cell.className = 'status-online'; }
+          }
         } else {
-          counters[bat_index].failure++;
-          counters[bat_index].success = 0;
+          counters[site_key].failure++;
+          counters[site_key].success = 0;
+          if (counters[site_key].failure >= 1) {
+            if (rowEl) rowEl.className = 'offline';
+            if (cell) { cell.textContent = 'Offline'; cell.className = 'status-offline'; }
+          }
         }
-
-        const row  = document.getElementById(`row-${bat_index}`);
-        const cell = document.getElementById(`status-${bat_index}`);
-
-        if (counters[bat_index].failure >= 2) {
-          row.className   = 'offline';
-          cell.textContent = 'Offline';
-          cell.className = 'status-offline';  // Fix: Update status text color
-        } else if (counters[bat_index].success >= 2) {
-          row.className   = 'online';
-          cell.textContent = 'Online';
-          cell.className = 'status-online';  // Fix: Update status text color
-        }
+        setLastChecked(site_key, new Date().toLocaleTimeString());
+        lastPollBySite[site_key] = new Date();
       } catch (err) {
-        console.error('checkSite error:', err);
+        console.error('[checkSite]', name, site.url, err.message || String(err));
+        errorCountBySite[sk] = (errorCountBySite[sk] || 0) + 1;
+        lastErrorBySite[sk] = err.message || String(err);
+        row = document.getElementById('row-' + sk);
+        cell = document.getElementById('status-' + sk);
+        if (row && cell) {
+          row.className = 'offline';
+          cell.textContent = 'Offline';
+          cell.className = 'status-offline';
+        }
+        setLastChecked(sk, new Date().toLocaleTimeString());
+        lastPollBySite[sk] = new Date();
       }
     }
 
     // Force update status immediately (bypasses two-strike counter)
-    function forceUpdateStatus(idx, isOnline) {
-      const row  = document.getElementById('row-' + idx);
-      const cell = document.getElementById('status-' + idx);
-      
-      if (isOnline) {
-        row.className = 'online';
-        cell.textContent = 'Online';
-        cell.className = 'status-online';
-        counters[idx] = { success: 2, failure: 0 };  // Set to confirmed online
-      } else {
-        row.className = 'offline';
-        cell.textContent = 'Offline';
-        cell.className = 'status-offline';
-        counters[idx] = { success: 0, failure: 2 };  // Set to confirmed offline
+    function forceUpdateStatus(siteKey, isOnline) {
+      var row  = document.getElementById('row-' + siteKey);
+      var cell = document.getElementById('status-' + siteKey);
+      if (row && cell) {
+        if (isOnline) {
+          row.className = 'online';
+          cell.textContent = 'Online';
+          cell.className = 'status-online';
+          counters[siteKey] = { success: 2, failure: 0 };
+        } else {
+          row.className = 'offline';
+          cell.textContent = 'Offline';
+          cell.className = 'status-offline';
+          counters[siteKey] = { success: 0, failure: 2 };
+        }
       }
     }
 
-    // Loop through all sites, 5s apart, forever
-    (async function pollLoop() {
-      while (true) {
-        for (let { index } of sitesConfig) {
-          await checkSite(index);
-          await new Promise(r => setTimeout(r, 10000));
+    // Single scheduler: loop through all sites, one by one; one failure does not stop the loop
+    async function pollAllSites() {
+      for (var i = 0; i < sitesConfig.length; i++) {
+        var site = sitesConfig[i];
+        try {
+          await checkSite(site);
+        } catch (e) {
+          console.error('[pollAllSites]', site.site_key, site.url, e.message || String(e));
+          errorCountBySite[site.site_key] = (errorCountBySite[site.site_key] || 0) + 1;
+          lastErrorBySite[site.site_key] = e.message || String(e);
         }
+        if (i < sitesConfig.length - 1) {
+          await new Promise(function(r) { setTimeout(r, 1000); });
+        }
+      }
+      renderDiagnostics();
+    }
+
+    (async function scheduler() {
+      await pollAllSites();
+      while (true) {
+        await new Promise(function(r) { setTimeout(r, 10000); });
+        await pollAllSites();
       }
     })();
 
-    // Update PIDs for a service
-    async function updatePIDs(idx) {
+    // Refresh sitesConfig every 60s; diff by site_key, init counters for new sites (no table rebuild)
+    const SITES_CONFIG_REFRESH_MS = 60000;
+    setInterval(async function() {
       try {
-        const resp = await fetch(`/get_service_pids/${idx}`);
-        const data = await resp.json();
-        
+        var resp = await fetch('/sites_config.json');
+        if (!resp.ok) return;
+        var newConfig = await resp.json();
+        var oldKeys = {};
+        for (var o = 0; o < sitesConfig.length; o++) oldKeys[sitesConfig[o].site_key] = true;
+        for (var n = 0; n < newConfig.length; n++) {
+          if (!oldKeys[newConfig[n].site_key]) {
+            counters[newConfig[n].site_key] = { success: 0, failure: 0 };
+          }
+        }
+        sitesConfig = newConfig;
+        lastConfigRefreshTime = new Date();
+        renderDiagnostics();
+      } catch (e) {
+        console.error('[sites_config] refresh failed', e.message || String(e));
+      }
+    }, SITES_CONFIG_REFRESH_MS);
+    setInterval(renderDiagnostics, 5000);
+
+    // Update PIDs for a service
+    async function updatePIDs(siteKey) {
+      try {
+        var resp = await fetch('/get_service_pids/' + encodeURIComponent(siteKey));
+        var data = await resp.json();
         if (data.success) {
-          const pidCell = document.getElementById(`pids-${idx}`);
+          var pidCell = document.getElementById('pids-' + siteKey);
           if (data.pids && data.pids.length > 0) {
             pidCell.textContent = data.pids.join(', ');
             pidCell.title = `${data.pids.length} process(es) on port ${data.port}`;
@@ -398,40 +679,30 @@
     }
 
     // Kill service function with improved feedback
-    async function killService(idx) {
-      const row = document.getElementById('row-' + idx);
-      const siteName = row.querySelector('td:nth-child(2)').textContent;
-      
+    async function killService(siteKey) {
+      var row = document.getElementById('row-' + siteKey);
+      var siteName = row ? row.querySelector('td:nth-child(2)').textContent : siteKey;
       if (!confirm('Kill ' + siteName + '?\n\nThis will terminate all processes for this service.')) {
         return;
       }
-      
-      const killBtn = document.getElementById('kill-btn-' + idx);
+      var killBtn = document.getElementById('kill-btn-' + siteKey);
       killBtn.disabled = true;
       killBtn.textContent = 'Killing...';
-      
       try {
-        const resp = await fetch('/kill_service/' + idx, { method: 'POST' });
-        const data = await resp.json();
-        
+        var resp = await fetch('/kill_service/' + encodeURIComponent(siteKey), { method: 'POST' });
+        var data = await resp.json();
         if (data.success) {
-          // Check if service was already offline
           if (data.already_offline) {
-            // No popup for already offline - just update UI silently
-            forceUpdateStatus(idx, false);
-            await updatePIDs(idx);
+            forceUpdateStatus(siteKey, false);
+            await updatePIDs(siteKey);
           } else {
-            const msg = data.message || 'Service killed successfully';
-            const pids = data.killed_pids || [];
-            const method = data.method || 'port';
+            var msg = data.message || 'Service killed successfully';
+            var pids = data.killed_pids || [];
+            var method = data.method || 'port';
             alert(msg + '\nMethod: ' + method + '\nKilled PIDs: ' + (pids.join(', ') || 'N/A'));
-            
-            // Force status to offline immediately (bypass two-strike counter)
-            forceUpdateStatus(idx, false);
-            
-            // Also check status and update PIDs
-            await checkSite(idx);
-            await updatePIDs(idx);
+            forceUpdateStatus(siteKey, false);
+            await checkSite(getSiteByKey(siteKey));
+            await updatePIDs(siteKey);
           }
         } else {
           alert('Error: ' + (data.error || 'Failed to kill service'));
@@ -446,17 +717,14 @@
     }
 
     // Start service function with improved feedback and health verification
-    async function startService(idx) {
-      const row = document.getElementById('row-' + idx);
-      const siteName = row.querySelector('td:nth-child(2)').textContent;
-      
-      // Reset kill button state immediately when start is pressed
-      const killBtn = document.getElementById('kill-btn-' + idx);
+    async function startService(siteKey) {
+      var row = document.getElementById('row-' + siteKey);
+      var siteName = row ? row.querySelector('td:nth-child(2)').textContent : siteKey;
+      var killBtn = document.getElementById('kill-btn-' + siteKey);
       killBtn.disabled = false;
       killBtn.textContent = 'Kill';
-      
-      const startBtn = document.getElementById('start-btn-' + idx);
-      const statusCell = document.getElementById('status-' + idx);
+      var startBtn = document.getElementById('start-btn-' + siteKey);
+      var statusCell = document.getElementById('status-' + siteKey);
       startBtn.disabled = true;
       startBtn.textContent = 'Starting...';
       
@@ -466,54 +734,46 @@
       row.className = '';
       
       try {
-        const resp = await fetch('/start_service/' + idx, { method: 'POST' });
-        const data = await resp.json();
-        
+        var resp = await fetch('/start_service/' + encodeURIComponent(siteKey), { method: 'POST' });
+        var data = await resp.json();
+        if (data.docker_error && !data.success) {
+          alert(siteName + ' requires Docker Desktop.\n\n' + (data.error || '') + '\n\nStart Docker Desktop from the Start Menu, wait until the whale icon appears in the system tray, then try Start again.');
+          forceUpdateStatus(siteKey, false);
+          return;
+        }
         if (data.success) {
-          const msg = data.message || 'Service started successfully';
-          const pid = data.pid;
-          const status = data.status || 'Unknown';
-          const reason = data.reason || '';
-          const waitTime = data.wait_time || 5;
-          
-          // Update status immediately from backend verification
+          var msg = data.message || 'Service started successfully';
+          var pid = data.pid;
+          var status = data.status || 'Unknown';
+          var reason = data.reason || '';
+          var waitTime = data.wait_time || 5;
           if (status === 'Online') {
-            forceUpdateStatus(idx, true);
+            forceUpdateStatus(siteKey, true);
             alert(msg + '\nPID: ' + (pid || 'N/A') + '\nStatus: Online\n\n' + reason);
           } else {
-            // Service started but not yet online, continue polling
             alert(msg + '\nPID: ' + (pid || 'N/A') + '\nStatus: ' + status + '\n\nWaiting for service to come online...\n' + reason);
-            
-            // Poll status for up to 60 seconds (Docker services can take time)
-            const maxAttempts = Math.max(6, Math.ceil(waitTime / 5));
-            for (let i = 0; i < maxAttempts; i++) {
+            var maxAttempts = Math.max(6, Math.ceil(waitTime / 5));
+            for (var ai = 0; ai < maxAttempts; ai++) {
               await new Promise(function(r) { setTimeout(r, 5000); });
-              await checkSite(idx);
-              await updatePIDs(idx);
-              
-              // Check if service came online
-              const currentRow = document.getElementById('row-' + idx);
+              await checkSite(getSiteByKey(siteKey));
+              await updatePIDs(siteKey);
+              var currentRow = document.getElementById('row-' + siteKey);
               if (currentRow && currentRow.className === 'online') {
-                const cell = document.getElementById('status-' + idx);
-                if (cell && cell.textContent === 'Online') {
-                  cell.className = 'status-online';
-                  break;
-                }
+                var cell = document.getElementById('status-' + siteKey);
+                if (cell && cell.textContent === 'Online') { cell.className = 'status-online'; break; }
               }
             }
           }
-          
-          // Final status check
-          await checkSite(idx);
-          await updatePIDs(idx);
+          await checkSite(getSiteByKey(siteKey));
+          await updatePIDs(siteKey);
         } else {
           alert('Error: ' + (data.error || 'Failed to start service'));
-          forceUpdateStatus(idx, false);
+          forceUpdateStatus(siteKey, false);
         }
       } catch (err) {
         console.error('startService error:', err);
         alert('Error starting service: ' + err.message);
-        forceUpdateStatus(idx, false);
+        forceUpdateStatus(siteKey, false);
       } finally {
         startBtn.disabled = false;
         startBtn.textContent = 'Start';
@@ -521,9 +781,9 @@
     }
 
     // Open folder in Windows Explorer
-    async function openFolder(idx) {
+    async function openFolder(siteKey) {
       try {
-        const resp = await fetch('/open_folder/' + idx, { method: 'POST' });
+        var resp = await fetch('/open_folder/' + encodeURIComponent(siteKey), { method: 'POST' });
         const data = await resp.json();
         
         if (!data.success) {
@@ -537,13 +797,12 @@
     }
 
     // Copy folder path to clipboard
-    async function copyFolderPath(idx) {
-      // Get the button element for visual feedback
-      const btn = document.querySelector('button[onclick="copyFolderPath(' + idx + ')"]');
-      const originalText = btn ? btn.textContent : '📋';
-      
+    async function copyFolderPath(siteKey) {
+      var row = document.getElementById('row-' + siteKey);
+      var btn = row ? row.querySelectorAll('button.folder-action-btn')[1] : null;
+      var originalText = btn ? btn.textContent : '📋';
       try {
-        const resp = await fetch('/get_folder_path/' + idx);
+        var resp = await fetch('/get_folder_path/' + encodeURIComponent(siteKey));
         const data = await resp.json();
         
         if (data.success && data.path) {
@@ -589,82 +848,65 @@
     }
 
     // Reboot service function (kill + start) with health verification
-    async function rebootService(idx) {
-      const row = document.getElementById('row-' + idx);
-      const siteName = row.querySelector('td:nth-child(2)').textContent;
-      
-      if (!confirm('Reboot ' + siteName + '?\n\nThis will restart the service.')) {
-        return;
-      }
-      
-      const rebootBtn = document.getElementById('reboot-btn-' + idx);
-      const killBtn = document.getElementById('kill-btn-' + idx);
-      const startBtn = document.getElementById('start-btn-' + idx);
-      const statusCell = document.getElementById('status-' + idx);
-      
-      // Disable all control buttons during reboot
+    async function rebootService(siteKey) {
+      var row = document.getElementById('row-' + siteKey);
+      var siteName = row ? row.querySelector('td:nth-child(2)').textContent : siteKey;
+      if (!confirm('Reboot ' + siteName + '?\n\nThis will restart the service.')) return;
+      var rebootBtn = document.getElementById('reboot-btn-' + siteKey);
+      var killBtn = document.getElementById('kill-btn-' + siteKey);
+      var startBtn = document.getElementById('start-btn-' + siteKey);
+      var statusCell = document.getElementById('status-' + siteKey);
       rebootBtn.disabled = true;
       killBtn.disabled = true;
       startBtn.disabled = true;
       rebootBtn.textContent = 'Rebooting...';
-      
-      // Show "Rebooting..." status
       statusCell.textContent = 'Rebooting...';
       statusCell.className = '';
       row.className = '';
-      
       try {
-        const resp = await fetch('/reboot_service/' + idx, { method: 'POST' });
-        const data = await resp.json();
-        
+        var resp = await fetch('/reboot_service/' + encodeURIComponent(siteKey), { method: 'POST' });
+        var data = await resp.json();
+        if (data.docker_error && !data.success) {
+          alert(siteName + ' requires Docker Desktop.\n\n' + (data.error || '') + '\n\nStart Docker Desktop from the Start Menu, wait until the whale icon appears in the system tray, then try Reboot again.');
+          forceUpdateStatus(siteKey, false);
+          return;
+        }
         if (data.success) {
-          const msg = data.message || 'Service rebooted successfully';
-          const killedPids = data.killed_pids || [];
-          const newPid = data.new_pid;
-          const status = data.status || 'Unknown';
-          const reason = data.reason || '';
-          const waitTime = data.wait_time || 5;
-          
-          // Update status immediately from backend verification
+          var msg = data.message || 'Service rebooted successfully';
+          var killedPids = data.killed_pids || [];
+          var newPid = data.new_pid;
+          var status = data.status || 'Unknown';
+          var reason = data.reason || '';
+          var waitTime = data.wait_time || 5;
           if (status === 'Online') {
-            forceUpdateStatus(idx, true);
+            forceUpdateStatus(siteKey, true);
             alert(msg + '\nKilled PIDs: ' + (killedPids.join(', ') || 'None') + '\nNew PID: ' + (newPid || 'N/A') + '\nStatus: Online\n\n' + reason);
           } else {
-            // Service restarted but not yet online, continue polling
-            forceUpdateStatus(idx, false);
+            forceUpdateStatus(siteKey, false);
             statusCell.textContent = 'Starting...';
             alert(msg + '\nKilled PIDs: ' + (killedPids.join(', ') || 'None') + '\nNew PID: ' + (newPid || 'N/A') + '\nStatus: ' + status + '\n\nWaiting for service to come online...\n' + reason);
-            
-            // Poll status for up to 60 seconds (Docker services can take time)
-            const maxAttempts = Math.max(8, Math.ceil(waitTime / 5));
-            for (let i = 0; i < maxAttempts; i++) {
+            var maxAttempts = Math.max(8, Math.ceil(waitTime / 5));
+            for (var ri = 0; ri < maxAttempts; ri++) {
               await new Promise(function(r) { setTimeout(r, 5000); });
-              await checkSite(idx);
-              await updatePIDs(idx);
-              
-              // Check if service came online
-              const currentRow = document.getElementById('row-' + idx);
+              await checkSite(getSiteByKey(siteKey));
+              await updatePIDs(siteKey);
+              var currentRow = document.getElementById('row-' + siteKey);
               if (currentRow && currentRow.className === 'online') {
-                const cell = document.getElementById('status-' + idx);
-                if (cell && cell.textContent === 'Online') {
-                  cell.className = 'status-online';
-                  break;
-                }
+                var cell = document.getElementById('status-' + siteKey);
+                if (cell && cell.textContent === 'Online') { cell.className = 'status-online'; break; }
               }
             }
           }
-          
-          // Final status check
-          await checkSite(idx);
-          await updatePIDs(idx);
+          await checkSite(getSiteByKey(siteKey));
+          await updatePIDs(siteKey);
         } else {
           alert('Error: ' + (data.error || 'Failed to reboot service'));
-          forceUpdateStatus(idx, false);
+          forceUpdateStatus(siteKey, false);
         }
       } catch (err) {
         console.error('rebootService error:', err);
         alert('Error rebooting service: ' + err.message);
-        forceUpdateStatus(idx, false);
+        forceUpdateStatus(siteKey, false);
       } finally {
         rebootBtn.disabled = false;
         killBtn.disabled = false;
@@ -675,17 +917,16 @@
       }
     }
 
-    // Update PIDs on hover
+    // Update PIDs on hover (use site_key from row id)
     document.addEventListener('DOMContentLoaded', function() {
-      const rows = document.querySelectorAll('tbody tr');
-      rows.forEach(function(row, idx) {
-        row.addEventListener('mouseenter', function() {
-          updatePIDs(idx);
-        });
+      var rows = document.querySelectorAll('tbody tr');
+      rows.forEach(function(row) {
+        var sk = row.id.replace('row-', '');
+        if (sk) {
+          row.addEventListener('mouseenter', function() { updatePIDs(sk); });
+        }
       });
-      
-      // Initial PID update for all services
-      sitesConfig.forEach(function(s) { updatePIDs(s.index); });
+      sitesConfig.forEach(function(s) { updatePIDs(s.site_key); });
     });
   </script>
 </body>
