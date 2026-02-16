@@ -245,6 +245,9 @@ SERVICE_FOLDERS = {
     "VizLab": BASE_DIR + r"\VizLab",
     "Order Flow Website": BASE_DIR + r"\Order Flow Website",
     "CTA Outreach": BASE_DIR + r"\CTA",
+    "CTA Outreach Backend": BASE_DIR + r"\CTA",
+    "BTC Cycle Analysis": BASE_DIR + r"\BTCAnalysis",
+    "BTC Macro Classes": BASE_DIR + r"\BTCClasses",
 }
 
 # Explicit docker-compose.yml paths (absolute) for Docker services
@@ -277,6 +280,9 @@ SERVICE_BAT_FILES = {
     "Summary Engine": BASE_DIR + r"\SummaryEngine\start_docker.bat",
     "VizLab": BASE_DIR + r"\VizLab\reboot_vizlab.bat",
     "CTA Outreach": BASE_DIR + r"\CTA\reboot_cta.bat",
+    "CTA Outreach Backend": BASE_DIR + r"\CTA\backend\start_backend.bat",
+    "BTC Cycle Analysis": BASE_DIR + r"\BTCAnalysis\start_btc_analysis.bat",
+    "BTC Macro Classes": BASE_DIR + r"\BTCClasses\start_btc_classes.bat",
 }
 
 # Map service names to their ports for killing processes
@@ -304,7 +310,10 @@ SERVICE_PORTS = {
     "Summary Engine": 3001,
     "VizLab": 8011,
     "Order Flow Website": 8012,
-    "CTA Outreach": 3004,
+    "CTA Outreach": 3000,
+    "CTA Outreach Backend": 9000,
+    "BTC Cycle Analysis": 5175,
+    "BTC Macro Classes": 5177,
 }
 
 def _count_project_stats(folder_path: str) -> Tuple[int, int]:
@@ -365,6 +374,8 @@ sites = [
     {"name": "AGM Allocation",              "url": "https://agm1.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:1001", "description": "AGM allocation Excel generator and email body for futures"},
     {"name": "Agent Control Center",        "url": "https://agents.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8007", "description": "AI agent management and control interface"},
     {"name": "Almanac",                     "url": "https://almanac.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8072", "description": "Trading almanac with historical market patterns"},
+    {"name": "BTC Cycle Analysis",          "url": "https://btc.hcresearch.ltd", "localhost_url": "http://127.0.0.1:5175", "description": "BTC cycle sector RS analysis with statistical rigor"},
+    {"name": "BTC Macro Classes",           "url": "https://btcc.hcresearch.ltd", "localhost_url": "http://127.0.0.1:5177", "description": "BTC vs macro asset classes RRG rotation analysis"},
     {"name": "Compare Tearsheets",          "url": "https://compare-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8077", "description": "Compare multiple tearsheets side by side"},
     {"name": "CTA Outreach",                "url": "http://localhost:3004", "localhost_url": "http://127.0.0.1:3004", "description": "CTA lead management with drag-and-drop workflow board"},
     {"name": "ES Options",                  "url": "https://options.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8081", "description": "ES options data and analysis dashboard"},
