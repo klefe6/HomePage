@@ -7,6 +7,9 @@ Displays service status and provides Kill/Launch controls per service.
 Uses shared utilities for robust process management with PID tracking.
 """
 
+# Port migration in progress. Local ports follow the hcresearch 8GSN grouping plan.
+# Public Cloudflare DNS may still need manual update.
+
 import base64
 import os
 import re
@@ -17,9 +20,11 @@ import socket
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, Tuple, List, Optional
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 import requests
 from flask import Flask, redirect, render_template, request, session, url_for
 from flask import jsonify, Response
@@ -35,6 +40,14 @@ DOCKER_START_TIMEOUT = int(os.getenv("DOCKER_START_TIMEOUT", "180"))  # Default 
 
 # Docker check timeout (prevents UI freeze if daemon not responding)
 DOCKER_CHECK_TIMEOUT = 5  # seconds
+
+# Restart Down Only: faster classification and reboot (override via env if needed)
+RESTART_DOWN_SCAN_WORKERS = int(os.getenv("RESTART_DOWN_SCAN_WORKERS", "12"))
+RESTART_DOWN_REBOOT_WORKERS = int(os.getenv("RESTART_DOWN_REBOOT_WORKERS", "2"))
+RESTART_DOWN_HEALTH_TIMEOUT = float(os.getenv("RESTART_DOWN_HEALTH_TIMEOUT", "2"))
+RESTART_DOWN_HEALTH_RETRIES = int(os.getenv("RESTART_DOWN_HEALTH_RETRIES", "1"))
+REBOOT_QUICK_PORT_WAIT_SEC = float(os.getenv("REBOOT_QUICK_PORT_WAIT_SEC", "25"))
+REBOOT_QUICK_POLL_INTERVAL_SEC = float(os.getenv("REBOOT_QUICK_POLL_INTERVAL_SEC", "0.5"))
 
 # Metrics compute API guardrails
 MAX_METRICS_IDS_PER_REQUEST = int(os.getenv("MAX_METRICS_IDS_PER_REQUEST", "50"))
@@ -118,6 +131,21 @@ def _is_metrics_admin() -> bool:
     if bool(METRICS_ADMIN_KEY) and key == METRICS_ADMIN_KEY:
         return True
     return bool(session.get("metrics_admin"))
+
+
+def _wait_for_local_port(port: Optional[int], max_wait: float, interval: float = 0.5) -> bool:
+    """Poll until something listens on 127.0.0.1:port (or timeout)."""
+    if not port:
+        return False
+    if not UTILS_AVAILABLE:
+        time.sleep(min(max_wait, 3.0))
+        return False
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        if is_port_listening("127.0.0.1", port, timeout=0.6):
+            return True
+        time.sleep(interval)
+    return False
 
 
 def _is_port_available(host: str, port: int) -> bool:
@@ -225,6 +253,7 @@ SERVICE_FOLDERS = {
     "TKP Tearsheet": BASE_DIR + r"\Tearsheet Generator",
     "TCP Tearsheet": BASE_DIR + r"\Tearsheet Generator",
     "Y&Q Tearsheet": BASE_DIR + r"\Tearsheet Generator",
+    "AGM Tearsheet": BASE_DIR + r"\Tearsheet Generator\Momentum Pacer",
     "TGM Tearsheet": BASE_DIR + r"\Tearsheet Generator",
     "Compare Tearsheets": BASE_DIR + r"\Tearsheet Generator",
     "Gold Maker": BASE_DIR + r"\Tearsheet Generator",
@@ -237,24 +266,19 @@ SERVICE_FOLDERS = {
     "Strategy Optimizer": BASE_DIR + r"\StrategyOptimizer",
     "Sector Ratio": BASE_DIR + r"\GSR",
     "AGM Allocation": BASE_DIR + r"\AGM_Allocation",
+    "AGM CO": BASE_DIR + r"\AGM CO",
     "Agent Control Center": BASE_DIR + r"\Agent Control Center",
-    # Docker services: point to ROOT where docker-compose.yml lives, not frontend subfolder
-    "Trading Video Library": BASE_DIR + r"\Trading Video Library",
-    "Summary Engine": BASE_DIR + r"\SummaryEngine",
-    "SriPNL": BASE_DIR + r"\SriPNL",
     "VizLab": BASE_DIR + r"\VizLab",
-    "Order Flow Website": BASE_DIR + r"\Order Flow Website",
     "CTA Outreach": BASE_DIR + r"\CTA",
     "CTA Outreach Backend": BASE_DIR + r"\CTA",
     "BTC Cycle Analysis": BASE_DIR + r"\BTCAnalysis",
     "BTC Macro Classes": BASE_DIR + r"\BTCClasses",
+    "SR3 CVOL Monitor": BASE_DIR + r"\sr3_claude",
+    "SR3 Dashboard": BASE_DIR + r"\CME-CVOL-IV-Rank-Monitor",
 }
 
-# Explicit docker-compose.yml paths (absolute) for Docker services
-DOCKER_COMPOSE_FILES = {
-    "Trading Video Library": BASE_DIR + r"\Trading Video Library\docker-compose.yml",
-    "Summary Engine": BASE_DIR + r"\SummaryEngine\docker-compose.yml",
-}
+# Explicit docker-compose.yml paths (absolute) for Docker dashboard services (none currently)
+DOCKER_COMPOSE_FILES: Dict[str, str] = {}
 
 # Map service names to their .bat files for starting services
 SERVICE_BAT_FILES = {
@@ -263,6 +287,7 @@ SERVICE_BAT_FILES = {
     "TKP Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_tkp_ts.bat",
     "TCP Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_tcp_ts.bat",
     "Y&Q Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_yq_ts.bat",
+    "AGM Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_mp_ts.bat",
     "TGM Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_gold_maker.bat",  # Same as Gold Maker
     "Compare Tearsheets": BASE_DIR + r"\Tearsheet Generator\run_tsgen.bat",  # TS Generator
     "Gold Maker": BASE_DIR + r"\Tearsheet Generator\reboot_gold_maker.bat",
@@ -275,45 +300,46 @@ SERVICE_BAT_FILES = {
     "Strategy Optimizer": BASE_DIR + r"\StrategyOptimizer\reboot_strategy_optimizer.bat",
     "Sector Ratio": BASE_DIR + r"\GSR\reboot_gsr.bat",
     "AGM Allocation": BASE_DIR + r"\AGM_Allocation\reboot_agm_allocation.bat",
+    "AGM CO": BASE_DIR + r"\AGM CO\reboot_agm_co.bat",
     "Agent Control Center": BASE_DIR + r"\Agent Control Center\start_server.bat",
-    "Trading Video Library": BASE_DIR + r"\Trading Video Library\start_docker.bat",
-    "Summary Engine": BASE_DIR + r"\SummaryEngine\start_docker.bat",
     "VizLab": BASE_DIR + r"\VizLab\reboot_vizlab.bat",
     "CTA Outreach": BASE_DIR + r"\CTA\reboot_cta.bat",
     "CTA Outreach Backend": BASE_DIR + r"\CTA\backend\start_backend.bat",
     "BTC Cycle Analysis": BASE_DIR + r"\BTCAnalysis\start_btc_analysis.bat",
     "BTC Macro Classes": BASE_DIR + r"\BTCClasses\start_btc_classes.bat",
+    "SR3 CVOL Monitor": BASE_DIR + r"\sr3_claude\start_sr3_claude.bat",
+    "SR3 Dashboard": BASE_DIR + r"\CME-CVOL-IV-Rank-Monitor\start_sr3_dashboard.bat",
 }
 
 # Map service names to their ports for killing processes
 SERVICE_PORTS = {
     "Homepage": 8005,
-    "Filtered Articles": 8065,
-    "TKP Tearsheet": 8076,
-    "TCP Tearsheet": 8078,
-    "Y&Q Tearsheet": 8071,
+    "Filtered Articles": 8401,
+    "TKP Tearsheet": 8301,
+    "TCP Tearsheet": 8302,
+    "Y&Q Tearsheet": 8303,
+    "AGM Tearsheet": 8304,
     "TGM Tearsheet": 8075,
     "Compare Tearsheets": 8077,
     "Gold Maker": 8075,
     # "Price Dashboard": 8002,
-    "QuantLab Monitor": 8501,
+    "QuantLab Monitor": 8103,
     "Sector RRG": 8003,
     "ES Options": 8081,
     "ES Historical Data": 8081,
-    "Almanac": 8072,
+    "Almanac": 8105,
     "Strategy Optimizer": 8004,
-    "Sector Ratio": 8080,
-    "SriPNL": 7878,
-    "AGM Allocation": 1001,
-    "Agent Control Center": 8007,
-    "Trading Video Library": 3003,
-    "Summary Engine": 3001,
-    "VizLab": 8011,
-    "Order Flow Website": 8012,
-    "CTA Outreach": 3000,
-    "CTA Outreach Backend": 9000,
-    "BTC Cycle Analysis": 5175,
-    "BTC Macro Classes": 5177,
+    "Sector Ratio": 8104,
+    "AGM Allocation": 8511,
+    "AGM CO": 8512,
+    "Agent Control Center": 8601,
+    "VizLab": 8110,
+    "CTA Outreach": 8901,
+    "CTA Outreach Backend": 8902,
+    "BTC Cycle Analysis": 8801,
+    "BTC Macro Classes": 8802,
+    "SR3 CVOL Monitor": 8701,
+    "SR3 Dashboard": 8702,
 }
 
 def _count_project_stats(folder_path: str) -> Tuple[int, int]:
@@ -371,31 +397,31 @@ def _ensure_site_keys(sites_list: List[Dict[str, Any]]) -> None:
 
 # Services listed in strict alphabetical order by name
 sites = [
-    {"name": "AGM Allocation",              "url": "https://agm1.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:1001", "description": "AGM allocation Excel generator and email body for futures"},
-    {"name": "Agent Control Center",        "url": "https://agents.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8007", "description": "AI agent management and control interface"},
-    {"name": "Almanac",                     "url": "https://almanac.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8072", "description": "Trading almanac with historical market patterns"},
-    {"name": "BTC Cycle Analysis",          "url": "https://btc.hcresearch.ltd", "localhost_url": "http://127.0.0.1:5175", "description": "BTC cycle sector RS analysis with statistical rigor"},
-    {"name": "BTC Macro Classes",           "url": "https://btcc.hcresearch.ltd", "localhost_url": "http://127.0.0.1:5177", "description": "BTC vs macro asset classes RRG rotation analysis"},
+    {"name": "AGM Allocation",              "url": "https://agm1.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:8511", "description": "Algominds (AGM) — allocation Excel + email generator (Flask, port 8511)"},
+    {"name": "AGM CO",                      "url": "https://agmco.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:8512/health", "description": "Algominds Client Onboarding tracker (port 8512, Basic Auth; health: /health; public: agmco.hcresearch.ltd)"},
+    {"name": "AGM Tearsheet",               "url": "https://agm-ts.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:8304", "description": "AGM (Algominds Financial LLC) tearsheet generator and viewer"},
+    {"name": "Agent Control Center",        "url": "https://agents.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8601", "description": "AI agent management and control interface"},
+    {"name": "Almanac",                     "url": "https://almanac.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8105", "description": "Trading almanac with historical market patterns"},
+    {"name": "BTC Cycle Analysis",          "url": "https://btc.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8801", "description": "BTC cycle sector RS analysis with statistical rigor"},
+    {"name": "BTC Macro Classes",           "url": "https://btcc.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8802", "description": "BTC vs macro asset classes RRG rotation analysis"},
     {"name": "Compare Tearsheets",          "url": "https://compare-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8077", "description": "Compare multiple tearsheets side by side"},
-    {"name": "CTA Outreach",                "url": "https://ctaout.hcresearch.ltd", "localhost_url": "http://127.0.0.1:3000", "description": "CTA lead management with drag-and-drop workflow board"},
-    {"name": "CTA Outreach Backend",        "url": "https://ctabackend.hcresearch.ltd", "localhost_url": "http://127.0.0.1:9000", "description": "CTA Outreach FastAPI backend service"},
+    {"name": "CTA Outreach",                "url": "https://ctaout.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8901", "description": "CTA lead management with drag-and-drop workflow board"},
+    {"name": "CTA Outreach Backend",        "url": "https://ctabackend.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8902", "description": "CTA Outreach FastAPI backend service"},
     {"name": "ES Options",                  "url": "https://options.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8081", "description": "ES options data and analysis dashboard"},
-    {"name": "Filtered Articles",           "url": "https://internal.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8065", "description": "Internal article sharing and filtering system"},
+    {"name": "Filtered Articles",           "url": "https://articles.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8401", "description": "Article sharing and filtering system"},
     {"name": "Homepage",                    "url": "https://home.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8005", "description": "Main homepage dashboard with service links"},
     # {"name": "Price Dashboard",             "url": "https://p.fast-ticker.com", "localhost_url": "http://127.0.0.1:8002", "description": "Real-time price dashboard with market data visualization"},
-    {"name": "Order Flow Website",         "url": "http://localhost:8012", "localhost_url": "http://127.0.0.1:8012", "description": "Trading journal with daily video upload and clip generation"},
-    {"name": "QuantLab Monitor",            "url": "https://quantlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8501", "description": "QuantLab monitoring dashboard for trading strategies"},
+    {"name": "QuantLab Monitor",            "url": "https://quantlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8103", "description": "QuantLab monitoring dashboard for trading strategies"},
     {"name": "Sector RRG",                  "url": "https://sector.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8003", "description": "Sector relative strength and rotation analysis"},
-    {"name": "Sector Ratio",                "url": "https://secratio.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8080", "description": "Sector ratio service for market data processing"},
-    {"name": "SriPNL",                      "url": "https://amf.hcresearch.ltd", "localhost_url": "http://127.0.0.1:7878", "description": "MNQ strategy report dashboard and PnL metrics"},
+    {"name": "Sector Ratio",                "url": "https://secratio.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8104", "description": "Sector ratio service for market data processing"},
+    {"name": "SR3 CVOL Monitor",            "url": "https://sr3-v1.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8701", "description": "CME SR3 SOFR implied volatility IV Rank dashboard with cross-asset CVOL comparison"},
+    {"name": "SR3 Dashboard",               "url": "https://sr3-v2.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8702", "description": "SR3 rates volatility dashboard"},
     {"name": "Strategy Optimizer",          "url": "https://optimizer.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8004", "description": "Strategy optimization and backtesting tool"},
-    {"name": "Summary Engine",              "url": "https://summary.hcresearch.ltd", "localhost_url": "http://127.0.0.1:3001", "description": "Automated content summarization and analysis engine"},
     {"name": "TGM Tearsheet",               "url": "https://tgm-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8075", "description": "TGM trading tearsheet generator and viewer"},
-    {"name": "TCP Tearsheet",               "url": "https://tcp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8078", "description": "TCP trading tearsheet generator and viewer"},
-    {"name": "TKP Tearsheet",               "url": "https://tkp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8076", "description": "TKP trading tearsheet generator and viewer"},
-    {"name": "Trading Video Library",       "url": "https://tvl.hcresearch.ltd", "localhost_url": "http://127.0.0.1:3003", "description": "Trading video library with upload and management features"},
-    {"name": "VizLab",                      "url": "https://vizlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8011", "description": "3D quantitative data visualization platform"},
-    {"name": "Y&Q Tearsheet",               "url": "https://yq-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8071", "description": "Y&Q trading tearsheet generator and viewer"},
+    {"name": "TCP Tearsheet",               "url": "https://tcp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8302", "description": "TCP trading tearsheet generator and viewer"},
+    {"name": "TKP Tearsheet",               "url": "https://tkp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8301", "description": "TKP trading tearsheet generator and viewer"},
+    {"name": "VizLab",                      "url": "https://vizlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8110", "description": "3D quantitative data visualization platform"},
+    {"name": "Y&Q Tearsheet",               "url": "https://yq-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8303", "description": "Y&Q trading tearsheet generator and viewer"},
 ]
 _ensure_site_keys(sites)
 site_by_key: Dict[str, Dict[str, Any]] = {s["site_key"]: s for s in sites}
@@ -413,6 +439,50 @@ def _assert_tcp_tkp_in_config_when_enabled() -> None:
 _assert_tcp_tkp_in_config_when_enabled()
 
 
+# Display-only dashboard categories (sorting / labels only; no effect on ports or health).
+_DASHBOARD_CATEGORY_BY_NAME: Dict[str, str] = {
+    "Homepage": "Platform",
+    "QuantLab Monitor": "Trading dashboards",
+    "Sector RRG": "Trading dashboards",
+    "Sector Ratio": "Trading dashboards",
+    "Strategy Optimizer": "Trading dashboards",
+    "Almanac": "Trading dashboards",
+    "VizLab": "Trading dashboards",
+    "ES Options": "Market data",
+    "Compare Tearsheets": "Tearsheets",
+    "AGM Tearsheet": "Tearsheets",
+    "TGM Tearsheet": "Tearsheets",
+    "TCP Tearsheet": "Tearsheets",
+    "TKP Tearsheet": "Tearsheets",
+    "Y&Q Tearsheet": "Tearsheets",
+    "Filtered Articles": "Content",
+    "AGM Allocation": "AGM",
+    "AGM CO": "AGM",
+    "Agent Control Center": "AI agents",
+    "SR3 CVOL Monitor": "SR3",
+    "SR3 Dashboard": "SR3",
+    "BTC Cycle Analysis": "BTC",
+    "BTC Macro Classes": "BTC",
+    "CTA Outreach": "CTA",
+    "CTA Outreach Backend": "CTA",
+}
+
+
+def _dashboard_display_category(site_name: str) -> str:
+    return _DASHBOARD_CATEGORY_BY_NAME.get(site_name, "Other")
+
+
+def _dashboard_localhost_display_port(localhost_url: str) -> str:
+    """Port extracted from localhost_url for dashboard display only."""
+    if not (localhost_url or "").strip():
+        return "—"
+    try:
+        port = urlparse(localhost_url.strip()).port
+        return str(port) if port else "—"
+    except Exception:
+        return "—"
+
+
 def check_service_health(service_name: str, url: str, timeout: float = 5.0, retries: int = 3) -> Tuple[str, str]:
     """
     Robust health check for a service.
@@ -421,24 +491,12 @@ def check_service_health(service_name: str, url: str, timeout: float = 5.0, retr
     HTTP check is the most accurate indicator because it verifies exactly
     what the browser sees - if HTTP works, the service is Online.
     
-    For Docker services, uses extended timeout and more retries since
-    containers can take time to fully initialize.
-    
     Returns:
         Tuple of (status: "Online"/"Offline", reason: str)
     """
-    # Docker services need more time and retries
-    docker_services = ["Trading Video Library", "Summary Engine"]
-    is_docker = service_name in docker_services
-    
-    # Extended settings for Docker services
-    if is_docker:
-        effective_timeout = max(timeout, 10.0)
-        effective_retries = max(retries, 5)
-    else:
-        effective_timeout = timeout
-        effective_retries = retries
-    
+    effective_timeout = timeout
+    effective_retries = retries
+
     # Use HTTP health check with exponential backoff
     status, reason = check_status_with_backoff(
         url=url,
@@ -960,6 +1018,8 @@ def index():
           'name':      site['name'],
           'url':       site['url'],
           'localhost_url': site.get('localhost_url', ''),
+          'category': _dashboard_display_category(site['name']),
+          'display_port': _dashboard_localhost_display_port(site.get('localhost_url', '')),
           'folder_path': full_folder_path,
           'folder_display': folder_display,
           'description': site.get('description', ''),
@@ -1482,7 +1542,7 @@ def debug_health(site_key: str):
         'bat_file': SERVICE_BAT_FILES.get(service_name, 'NOT FOUND'),
         'port': SERVICE_PORTS.get(service_name, 'NOT FOUND'),
         'compose_file': DOCKER_COMPOSE_FILES.get(service_name, 'N/A'),
-        'is_docker_service': service_name in ["Trading Video Library", "Summary Engine"],
+        'is_docker_service': service_name in DOCKER_COMPOSE_FILES,
     }
     
     # Check if paths exist
@@ -1719,27 +1779,8 @@ def start_service(site_key: str):
     try:
         logging.info(f"Start request for {service_name} using {bat_file}")
         
-        # Docker services (Summary Engine & Trading Video Library) require Docker Desktop
-        is_docker_service = service_name in ["Trading Video Library", "Summary Engine"]
-        
-        # For Docker services, ensure Docker Desktop is running first
-        if is_docker_service:
-            logging.info(f"Checking Docker availability for {service_name}...")
-            docker_ready, docker_message = ensure_docker_running()
-            
-            if not docker_ready:
-                logging.error(f"Docker check failed for {service_name}: {docker_message}")
-                return jsonify({
-                    'success': False,
-                    'error': f'{service_name} requires Docker Desktop. {docker_message}',
-                    'docker_error': True
-                }), 503
-            
-            logging.info(f"Docker is ready: {docker_message}")
-            wait_time = 90  # docker compose up --build can take 1–2 min
-        else:
-            wait_time = 5
-        
+        wait_time = 5
+
         if UTILS_AVAILABLE:
             # Use shared utility for robust launching
             process = launch_bat_file(bat_file, service_name)
@@ -1773,7 +1814,6 @@ def start_service(site_key: str):
                 }), 500
         else:
             # Fallback implementation (no PID tracking)
-            # Note: Docker check already done above for Docker services
             bat_dir = os.path.dirname(bat_file)
             bat_filename = os.path.basename(bat_file)
             
@@ -1888,46 +1928,44 @@ def get_folder_path(site_key: str):
     })
 
 
-@app.route('/reboot_service/<path:site_key>', methods=['POST'])
-def reboot_service(site_key: str):
+def _reboot_service_internal(site_key: str, *, quick: bool = False) -> Tuple[Dict[str, Any], int]:
     """
-    Reboot a service: kill it, then start it.
-    Uses PID-based kill for reliability. Returns JSON with reboot status.
+    Reboot a single service: kill, then start. Returns (payload dict, HTTP status).
+    Shared by reboot_service and restart_down_services.
     """
     try:
         site = site_by_key.get(site_key)
         if not site:
-            return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
+            return {'success': False, 'error': 'Invalid site_key'}, 400
         service_name = site['name']
         port = SERVICE_PORTS.get(service_name)
         bat_file = SERVICE_BAT_FILES.get(service_name)
-        
+
         logging.info(f"Reboot request for {service_name}")
-        
-        # Determine wait time for Docker services (Summary Engine & Trading Video Library require Docker)
-        is_docker_service = service_name in ["Trading Video Library", "Summary Engine"]
-        
-        # For Docker services, ensure Docker Desktop is running first
+
+        is_docker_service = service_name in DOCKER_COMPOSE_FILES
+        wait_time = 90 if is_docker_service else (REBOOT_QUICK_PORT_WAIT_SEC if quick else 5)
+        post_health_timeout = 4.0 if quick else 10.0
+        post_health_retries = 1 if quick else 3
+
+        # For Docker dashboard services, ensure Docker Desktop is running first
         if is_docker_service:
             logging.info(f"Checking Docker availability for {service_name}...")
             docker_ready, docker_message = ensure_docker_running()
-            
+
             if not docker_ready:
                 logging.error(f"Docker check failed for {service_name}: {docker_message}")
-                return jsonify({
+                return {
                     'success': False,
                     'error': f'{service_name} requires Docker Desktop. {docker_message}',
                     'docker_error': True
-                }), 503
-            
+                }, 503
+
             logging.info(f"Docker is ready: {docker_message}")
-            wait_time = 90  # docker compose up --build can take 1–2 min; wait before health check
-        else:
-            wait_time = 5
-        
+
         # STEP 1: Kill the service (PID-first, then port-based)
-        killed_pids = []
-        
+        killed_pids: List[Any] = []
+
         # Try PID-based kill
         saved_pid = load_pid(service_name)
         if saved_pid:
@@ -1939,7 +1977,7 @@ def reboot_service(site_key: str):
                     shell=True,
                     timeout=5
                 )
-                
+
                 if str(saved_pid) in result.stdout:
                     if UTILS_AVAILABLE:
                         from service_launcher_utils import kill_process_tree
@@ -1950,14 +1988,14 @@ def reboot_service(site_key: str):
                         killed_pids.append(saved_pid)
             except Exception as e:
                 logging.warning(f"Error killing PID {saved_pid}: {e}")
-            
+
             delete_pid(service_name)
-        
+
         # Fall back to port-based kill if needed
         if not killed_pids and port:
             success, port_pids = kill_process_by_port(port)
             killed_pids.extend(port_pids)
-        
+
         # For Docker services, also stop containers using absolute path to compose file
         if is_docker_service:
             try:
@@ -1979,46 +2017,52 @@ def reboot_service(site_key: str):
                 logging.warning(f"Docker compose down timed out for {service_name}")
             except Exception as e:
                 logging.warning(f"Error stopping Docker containers for {service_name}: {e}")
-        
+
         # Wait for port to free up
         if port:
-            time.sleep(2)
-        
+            time.sleep(1 if quick else 2)
+
         # STEP 2: Start the service
         if not bat_file or not os.path.exists(bat_file):
-            return jsonify({
+            return {
                 'success': False,
                 'error': f'Cannot reboot: .bat file not found for {service_name}'
-            }), 404
-        
+            }, 404
+
         # For Docker services, ensure Docker Desktop is running (if not already checked)
         if is_docker_service:
             # Re-check Docker in case it was stopped during kill
             docker_ready, docker_message = ensure_docker_running()
             if not docker_ready:
                 logging.error(f"Docker check failed during reboot for {service_name}: {docker_message}")
-                return jsonify({
+                return {
                     'success': False,
                     'error': f'{service_name} requires Docker Desktop. {docker_message}',
                     'docker_error': True
-                }), 503
-        
+                }, 503
+
         if UTILS_AVAILABLE:
             process = launch_bat_file(bat_file, service_name)
             if process:
                 pid = process.pid
                 save_pid(service_name, pid)
-                
-                # Wait for service to start and verify health
-                logging.info(f"Waiting {wait_time}s for {service_name} to start...")
-                time.sleep(wait_time)
-                
-                # Verify service is actually running
+
                 status_url = site.get('localhost_url') or site['url']
-                status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
-                
+                if quick and port and not is_docker_service:
+                    logging.info(
+                        f"Waiting up to {wait_time}s for {service_name} on port {port} (poll)..."
+                    )
+                    _wait_for_local_port(port, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
+                else:
+                    logging.info(f"Waiting {wait_time}s for {service_name} to start...")
+                    time.sleep(wait_time)
+
+                status, reason = check_service_health(
+                    service_name, status_url, timeout=post_health_timeout, retries=post_health_retries
+                )
+
                 logging.info(f"Rebooted {service_name} - Killed PIDs: {killed_pids}, New PID: {pid}, Status: {status}")
-                return jsonify({
+                return {
                     'success': True,
                     'message': f'Rebooted {service_name}',
                     'killed_pids': killed_pids,
@@ -2026,12 +2070,12 @@ def reboot_service(site_key: str):
                     'status': status,
                     'reason': reason,
                     'wait_time': wait_time
-                })
+                }, 200
             else:
-                return jsonify({
+                return {
                     'success': False,
                     'error': f'Killed successfully but failed to restart {service_name}'
-                }), 500
+                }, 500
         else:
             # Fallback
             # Note: Docker check already done above for Docker services
@@ -2039,14 +2083,18 @@ def reboot_service(site_key: str):
             bat_filename = os.path.basename(bat_file)
             cmd = f'start "{service_name}" cmd /k "cd /d "{bat_dir}" && {bat_filename}"'
             subprocess.Popen(cmd, shell=True)
-            
-            # Wait and verify
-            time.sleep(wait_time)
+
             status_url = site.get('localhost_url') or site['url']
-            status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
-            
+            if quick and port and not is_docker_service:
+                _wait_for_local_port(port, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
+            else:
+                time.sleep(wait_time)
+            status, reason = check_service_health(
+                service_name, status_url, timeout=post_health_timeout, retries=post_health_retries
+            )
+
             logging.info(f"Rebooted {service_name} - Killed PIDs: {killed_pids}, Status: {status}")
-            return jsonify({
+            return {
                 'success': True,
                 'message': f'Rebooted {service_name}',
                 'killed_pids': killed_pids,
@@ -2054,14 +2102,152 @@ def reboot_service(site_key: str):
                 'status': status,
                 'reason': reason,
                 'wait_time': wait_time
-            })
-    
+            }, 200
+
     except Exception as e:
-        logging.error(f"Error in reboot_service for {site_key}: {e}", exc_info=True)
-        return jsonify({
+        logging.error(f"Error in _reboot_service_internal for {site_key}: {e}", exc_info=True)
+        return {
             'success': False,
             'error': f'Internal error: {str(e)}'
-        }), 500
+        }, 500
+
+
+@app.route('/reboot_service/<path:site_key>', methods=['POST'])
+def reboot_service(site_key: str):
+    """
+    Reboot a service: kill it, then start it.
+    Uses PID-based kill for reliability. Returns JSON with reboot status.
+    """
+    payload, status = _reboot_service_internal(site_key)
+    return jsonify(payload), status
+
+
+def _restart_down_classify_site(site: Dict[str, Any]) -> Dict[str, Any]:
+    """Quick health check for one site (used in parallel before bulk reboot)."""
+    sk = site['site_key']
+    name = site['name']
+    status_url = site.get('localhost_url') or site['url']
+    try:
+        health, reason = check_service_health(
+            name,
+            status_url,
+            timeout=RESTART_DOWN_HEALTH_TIMEOUT,
+            retries=RESTART_DOWN_HEALTH_RETRIES,
+        )
+        return {
+            'site': site,
+            'site_key': sk,
+            'name': name,
+            'health': health,
+            'reason': reason,
+            'error': None,
+        }
+    except Exception as e:
+        logging.warning("[restart_down] health check error for %s (%s): %s", name, sk, e)
+        return {
+            'site': site,
+            'site_key': sk,
+            'name': name,
+            'health': None,
+            'reason': '',
+            'error': str(e),
+        }
+
+
+def _restart_down_reboot_site(site: Dict[str, Any], health: str, reason: str) -> Dict[str, Any]:
+    """Reboot one down site using quick wait/poll (bulk path)."""
+    sk = site['site_key']
+    name = site['name']
+    logging.info(
+        "[restart_down] rebooting non-online service %s (%s) health=%s reason=%s",
+        name, sk, health, reason,
+    )
+    payload, http_code = _reboot_service_internal(sk, quick=True)
+    row: Dict[str, Any] = {
+        'site_key': sk,
+        'name': name,
+        'success': bool(payload.get('success')),
+        'http_status': http_code,
+        'error': payload.get('error'),
+        'message': payload.get('message'),
+        'docker_error': payload.get('docker_error'),
+        'status': payload.get('status'),
+        'reason': payload.get('reason'),
+    }
+    return row
+
+
+@app.route('/restart_down_services', methods=['POST'])
+def restart_down_services():
+    """
+    Run a fresh HTTP health check for each configured site, then reboot only sites
+    that are not Online. Healthy services are never restarted (server-enforced).
+
+    Uses parallel quick health checks and limited parallel quick reboots to reduce
+    total wall time versus the original sequential full-retry flow.
+    """
+    t0 = time.perf_counter()
+    restarted: List[Dict[str, Any]] = []
+    skipped_online: List[Dict[str, Any]] = []
+    skipped_unknown: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+    down_sites: List[Tuple[Dict[str, Any], str, str]] = []
+
+    scan_workers = min(RESTART_DOWN_SCAN_WORKERS, max(1, len(sites)))
+    with ThreadPoolExecutor(max_workers=scan_workers) as executor:
+        futures = [executor.submit(_restart_down_classify_site, site) for site in sites]
+        for fut in as_completed(futures):
+            row = fut.result()
+            site = row['site']
+            sk = row['site_key']
+            name = row['name']
+            if row['error']:
+                skipped_unknown.append({'site_key': sk, 'name': name, 'error': row['error']})
+                continue
+            health = (row['health'] or '').strip()
+            reason = row['reason'] or ''
+            if health.lower() == 'online':
+                logging.info("[restart_down] skip healthy service %s (%s) reason=%s", name, sk, reason)
+                skipped_online.append({'site_key': sk, 'name': name, 'health': health, 'reason': reason})
+                continue
+            down_sites.append((site, health, reason))
+
+    reboot_workers = min(RESTART_DOWN_REBOOT_WORKERS, max(1, len(down_sites)))
+    if down_sites:
+        with ThreadPoolExecutor(max_workers=reboot_workers) as executor:
+            fut_map = {
+                executor.submit(_restart_down_reboot_site, site, health, reason): site['site_key']
+                for site, health, reason in down_sites
+            }
+            for fut in as_completed(fut_map):
+                try:
+                    err_row = fut.result()
+                except Exception as e:
+                    sk = fut_map[fut]
+                    err_row = {
+                        'site_key': sk,
+                        'name': site_by_key.get(sk, {}).get('name', sk),
+                        'success': False,
+                        'error': str(e),
+                    }
+                if err_row.get('success'):
+                    restarted.append(err_row)
+                else:
+                    errors.append(err_row)
+
+    elapsed = round(time.perf_counter() - t0, 1)
+    logging.info(
+        "[restart_down] complete in %.1fs restarted=%d skipped_online=%d skipped_unknown=%d errors=%d",
+        elapsed, len(restarted), len(skipped_online), len(skipped_unknown), len(errors),
+    )
+    return jsonify({
+        'success': True,
+        'restarted': restarted,
+        'skipped_online': skipped_online,
+        'skipped_unknown': skipped_unknown,
+        'errors': errors,
+        'elapsed_sec': elapsed,
+    })
 
 
 @app.errorhandler(RequestEntityTooLarge)
@@ -2133,7 +2319,7 @@ if __name__ == '__main__':
     port = int(os.getenv("PORT", "8006"))
     try:
         print(f"[INFO] Service Dashboard starting on http://127.0.0.1:{port}")
-        app.run(host='127.0.0.1', port=port, debug=False, use_reloader=False, threaded=True)
+        app.run(host='0.0.0.0', port=port, debug=False, use_reloader=False, threaded=True)
     except OSError as e:
         if "10048" in str(e) or "address already in use" in str(e).lower():
             print(f"[ERROR] Port {port} is already in use. Stop the other process or use PORT=8007 python debug.py")

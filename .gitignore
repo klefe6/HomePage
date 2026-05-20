@@ -1,9 +1,17 @@
-# Python
+# Secrets (keep .env.example in git)
+.env
+.env.*
+!.env.example
+
+# Python bytecode
 __pycache__/
 *.py[cod]
 *$py.class
+*.pyc
 *.so
 .Python
+
+# Build / packaging
 build/
 develop-eggs/
 dist/
@@ -31,11 +39,22 @@ env.bak/
 venv.bak/
 
 # Logs
+logs/
 *.log
 web_app.log
 
-# Metrics cache (optional file persistence)
+# Runtime cache and PID files
 cache/
+pids/*.pid
+
+# Local test cache
+.pytest_cache/
+
+# Node (if added later)
+node_modules/
+
+# Local migration snapshots (not part of active backup)
+_port_migration_backups_phase2/
 
 # IDE
 .vscode/

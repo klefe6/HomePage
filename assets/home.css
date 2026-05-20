@@ -1,0 +1,130 @@
+/**
+ * Hughes & Company homepage (Dash) — layout polish.
+ * Loaded automatically from /assets by Dash.
+ * (Fonts are linked from main.py external_stylesheets.)
+ */
+
+:root {
+  --hc-bg: #eef1f6;
+  --hc-bg-accent: #e2e8f0;
+  --hc-ink: #0f172a;
+  --hc-muted: #64748b;
+  --hc-card: #ffffff;
+  --hc-border: rgba(15, 23, 42, 0.08);
+  --hc-shadow: 0 4px 6px -1px rgba(15, 23, 42, 0.07), 0 2px 4px -2px rgba(15, 23, 42, 0.05);
+  --hc-shadow-hover: 0 20px 25px -5px rgba(15, 23, 42, 0.1), 0 8px 10px -6px rgba(15, 23, 42, 0.08);
+  --hc-radius: 14px;
+  --hc-header-from: #0c1929;
+  --hc-header-to: #1e3a5f;
+}
+
+body {
+  font-family: "Source Sans 3", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--hc-ink);
+  background: var(--hc-bg);
+}
+
+.hc-header {
+  background: linear-gradient(135deg, var(--hc-header-from) 0%, var(--hc-header-to) 55%, #163554 100%);
+  padding: clamp(1.75rem, 4vw, 2.75rem) 1.25rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: 0 12px 40px rgba(12, 25, 41, 0.35);
+}
+
+.hc-header h1 {
+  font-family: "Source Serif 4", Georgia, serif;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-size: clamp(1.65rem, 3.5vw, 2.25rem);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.hc-main {
+  background: linear-gradient(180deg, var(--hc-bg) 0%, var(--hc-bg-accent) 100%);
+  padding: clamp(1.5rem, 3vw, 2.75rem) clamp(1rem, 3vw, 2rem) 3.5rem;
+  min-height: calc(100vh - 120px);
+}
+
+.hc-section:first-of-type .hc-section-title {
+  margin-top: 0.35rem !important;
+}
+
+.hc-section-title {
+  font-family: "Source Serif 4", Georgia, serif;
+  font-weight: 600;
+  font-size: clamp(1.2rem, 2.2vw, 1.45rem);
+  color: var(--hc-ink);
+  letter-spacing: -0.02em;
+  margin-top: 2.25rem !important;
+  margin-bottom: 1.25rem !important;
+  padding-bottom: 0.5rem;
+  border-bottom: 2px solid rgba(30, 58, 95, 0.2);
+  display: inline-block;
+  width: 100%;
+  text-align: center;
+}
+
+.hc-site-link {
+  text-decoration: none !important;
+  color: inherit;
+  display: block;
+  width: 100%;
+  max-width: 280px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.hc-site-card {
+  border: 1px solid var(--hc-border) !important;
+  border-radius: var(--hc-radius) !important;
+  overflow: hidden;
+  background: var(--hc-card) !important;
+  box-shadow: var(--hc-shadow) !important;
+  transition: transform 0.2s ease, box-shadow 0.25s ease, border-color 0.2s ease;
+}
+
+.hc-site-link:hover .hc-site-card {
+  transform: translateY(-4px);
+  box-shadow: var(--hc-shadow-hover) !important;
+  border-color: rgba(30, 58, 95, 0.18) !important;
+}
+
+.hc-thumb-wrap {
+  aspect-ratio: 16 / 10;
+  width: 100%;
+  overflow: hidden;
+  background: linear-gradient(145deg, #0f172a 0%, #1e293b 100%);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.hc-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+}
+
+.hc-site-card .card-body {
+  padding: 0.85rem 1rem !important;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.hc-site-card .card-title {
+  font-size: 0.95rem !important;
+  font-weight: 600 !important;
+  color: var(--hc-ink) !important;
+  line-height: 1.35 !important;
+}
+
+.hc-site-row {
+  --bs-gutter-y: 1.5rem;
+}
+
+@media (max-width: 575px) {
+  .hc-site-link {
+    max-width: 100%;
+  }
+}

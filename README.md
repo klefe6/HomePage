@@ -1,96 +1,69 @@
 # HomePage
 
-A web application dashboard for Hughes & Company LLC, providing access to various trading and analysis tools.
+Central **homepage** (Dash, port 8005) and **Service Dashboard** (Flask, port 8006) for Hughes & Company LLC internal tools.
 
-## Features
+## Canonical repository
 
-- **Almanac Futures**: Historical futures data analysis
-- **ES Historical Data**: E-mini S&P 500 historical data processing
-- **Sector Ratio**: Sector ratio service for market data processing
-- **Strategy Optimizer**: Trading strategy optimization tools
-- **Tearsheet Generator**: Performance report generation
-- **TWIFO Sharing**: Data sharing and collaboration tools
+- **GitHub:** [klefebvre6/homepage](https://github.com/klefebvre6/homepage)
+- **Local folder:** `C:\Coding Projects\HomePage`
 
-## Installation
+If your git remote still points at another URL (e.g. `klefe6/HomePage`), align it with the canonical repo before pushing.
 
-1. Clone the repository:
-```bash
-git clone https://github.com/klefebvre6/homepage.git
-cd homepage
-```
+## Recovery and backup
 
-2. Install dependencies:
-```bash
-pip install -r requirements.txt
-```
+| Document | Purpose |
+|----------|---------|
+| [RECOVERY.md](RECOVERY.md) | Full restore after machine loss |
+| [backup_manifest.md](backup_manifest.md) | GitHub vs Google Drive split |
+| [.env.example](.env.example) | Placeholder environment keys (copy to `.env` locally) |
 
-3. Run the application:
-```bash
-python main.py
-```
+**GitHub** = code, templates, scripts, safe configs.  
+**Google Drive** = real `.env`, logs, cache (see manifest). Never commit secrets.
+
+## Quick start
+
+1. Clone and install:
+   ```bash
+   git clone https://github.com/klefebvre6/homepage.git
+   cd homepage
+   python -m venv .venv13
+   .venv13\Scripts\activate
+   pip install -r requirements.txt
+   ```
+
+2. Copy `.env` from Google Drive (see `.env.example` for keys).
+
+3. Start apps:
+   ```bat
+   reboot_homepage.bat          REM port 8005
+   launch_service_dashboard.bat REM port 8006 (auto-restart)
+   ```
+
+4. Verify: `http://127.0.0.1:8005/` (200), `http://127.0.0.1:8006/` (401 without auth).
+
+Requires sibling folders under `C:\Coding Projects`: **Manager**, **summary**, and each linked service repo. Details in [RECOVERY.md](RECOVERY.md).
 
 ## Service Dashboard (debug.py)
 
-The Service Dashboard provides monitoring and control for all services.
+Monitoring and reboot controls for sibling services. Use `launch_service_dashboard.bat` so the **Relaunch Page** button works (auto-restart loop).
 
-### Running the Service Dashboard
+Direct run (no relaunch): `python debug.py`
 
-**Important:** For the "Relaunch Page" button to work, run the dashboard using the launcher script:
-
-**Windows (Batch):**
-```bash
-launch_service_dashboard.bat
-```
-
-**Windows (PowerShell):**
-```powershell
-.\launch_service_dashboard.ps1
-```
-
-The launcher automatically restarts the dashboard if it exits, enabling the relaunch functionality.
-
-**Direct execution (relaunch button won't work):**
-```bash
-python debug.py
-```
-
-## Project Structure
+## Project structure
 
 ```
 HomePage/
-├── main.py              # Main application entry point
-├── debug.py             # Debug utilities
-├── requirements.txt     # Python dependencies
-├── templates/           # HTML templates
-│   └── index.html      # Main dashboard page
-├── assets/             # Static assets (images)
-│   ├── almanac.png     # Almanac Futures icon
-│   ├── compare.png     # Comparison tool icon
-│   ├── dbf.png         # Database icon
-│   ├── gsr.png         # GSR tool icon
-│   ├── internal.png    # Internal tools icon
-│   ├── optimizer.png   # Strategy optimizer icon
-│   ├── options.png     # Options analysis icon
-│   ├── tgm.png         # TGM tool icon
-│   └── tkp.png         # TKP strategy icon
-└── reboot_*.bat        # Windows batch files for service management
+├── main.py                 # Dash homepage (:8005)
+├── debug.py                # Service Dashboard (:8006)
+├── templates/index.html    # Dashboard UI
+├── assets/                 # Icons and thumb_*.png tiles
+├── scripts/                # Thumbnail capture, utilities
+├── metrics_*.py/json       # LOC/files metrics
+├── requirements.txt
+├── reboot_*.bat
+└── RECOVERY.md             # Restore guide
 ```
-
-## Usage
-
-The application provides a centralized dashboard for accessing various trading and analysis tools. Each icon represents a different tool or service that can be launched from the main interface.
-
-## Development
-
-- **main.py**: Contains the main Flask application and routing logic
-- **debug.py**: Provides debugging and development utilities
-- **templates/index.html**: The main dashboard HTML template
-- **assets/**: Contains all static image assets used in the interface
 
 ## License
 
-This project is proprietary to Hughes & Company LLC.
-
-## Contact
-
-For questions or support, contact Hughes & Company LLC.
+Proprietary — Hughes & Company LLC.
