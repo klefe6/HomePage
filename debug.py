@@ -511,6 +511,17 @@ TEARSHEET_NAV_GROUPS: List[Dict[str, Any]] = [
             },
         ],
     },
+    {
+        "program": "Glenn Uploader",
+        "cards": [
+            {
+                "mode": "App",
+                "local_url": "http://127.0.0.1:5173/",
+                "public_url": "https://uploader.hcresearch.ltd",
+                "note": "Vite dev UI; API at http://127.0.0.1:8090/api",
+            },
+        ],
+    },
 ]
 
 

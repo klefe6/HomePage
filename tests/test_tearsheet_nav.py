@@ -29,7 +29,7 @@ def _card_counts():
 
 def test_tearsheet_nav_card_counts():
     counts = _card_counts()
-    assert counts == {"TKP": 2, "TCP": 2, "AGM": 3, "Y&Q": 1}
+    assert counts == {"TKP": 2, "TCP": 2, "AGM": 3, "Y&Q": 1, "Glenn Uploader": 1}
 
 
 def test_tearsheet_nav_required_fields():
@@ -48,3 +48,4 @@ def test_index_includes_tearsheets_section(client):
     assert "Tearsheets" in html
     assert "http://127.0.0.1:8301/" in html
     assert "https://agm-portal.hcresearch.ltd" in html
+    assert "https://uploader.hcresearch.ltd" in html
