@@ -38,6 +38,7 @@ def test_primary_tearsheet_card_names():
         "AGM Admin",
         "AGM Portal",
         "Y&Q Client",
+        "Glenn Uploader",
     ]
 
 
@@ -54,7 +55,7 @@ def test_dashboard_groups():
         1 for s in sites if s.get("dashboard_group") == DASHBOARD_GROUP_TEARSHEETS
     )
     other_count = len(sites) - tearsheet_count
-    assert tearsheet_count == 8
+    assert tearsheet_count == 9
     assert other_count == len(_OTHER_SITES)
 
 
@@ -66,8 +67,10 @@ def test_index_renders_grouped_service_cards(client):
     assert 'id="other-websites-heading">Other Websites<' in html
     assert "tearsheets-section" not in html
     assert 'class="ts-card"' not in html
-    for title in ("TKP Client", "TKP Admin", "AGM Portal"):
+    for title in ("TKP Client", "TKP Admin", "AGM Portal", "Glenn Uploader"):
         assert title in html
     assert "Y&amp;Q Client" in html or "Y&Q Client" in html
     assert "TKP Tearsheet" not in html
+    assert "https://uploader.hcresearch.ltd" in html
     assert site_by_key["tkp-client"]["name"] == "TKP Client"
+    assert site_by_key["glenn-uploader"]["name"] == "Glenn Uploader"

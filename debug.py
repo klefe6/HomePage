@@ -275,6 +275,7 @@ SERVICE_FOLDERS = {
     "BTC Macro Classes": BASE_DIR + r"\BTCClasses",
     "SR3 CVOL Monitor": BASE_DIR + r"\sr3_claude",
     "SR3 Dashboard": BASE_DIR + r"\CME-CVOL-IV-Rank-Monitor",
+    "Glenn Uploader": BASE_DIR + r"\Tearsheet Generator\.worktrees\uploader-frontend-v1\uploader",
 }
 
 # Explicit docker-compose.yml paths (absolute) for Docker dashboard services (none currently)
@@ -340,6 +341,7 @@ SERVICE_PORTS = {
     "BTC Macro Classes": 8802,
     "SR3 CVOL Monitor": 8701,
     "SR3 Dashboard": 8702,
+    "Glenn Uploader": 5173,
 }
 
 # Route-level tearsheet cards share process control with their parent tearsheet service.
@@ -490,6 +492,14 @@ _PRIMARY_TEARSHEET_SITES: List[Dict[str, Any]] = [
         "category": DASHBOARD_GROUP_TEARSHEETS,
         "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
     },
+    {
+        "name": "Glenn Uploader",
+        "url": "https://uploader.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:5173/",
+        "description": "Glenn Daily Uploader (Vite UI; API at http://127.0.0.1:8090/api)",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
 ]
 
 # Remaining services (alphabetical); legacy single-route tearsheet entries removed.
@@ -534,6 +544,7 @@ def _assert_primary_tearsheet_site_keys() -> None:
         "agm-admin",
         "agm-portal",
         "y-q-client",
+        "glenn-uploader",
     )
     missing = [k for k in expected if k not in site_by_key]
     if missing:
@@ -567,6 +578,7 @@ _DASHBOARD_CATEGORY_BY_NAME: Dict[str, str] = {
     "AGM Admin": "Tearsheets",
     "AGM Portal": "Tearsheets",
     "Y&Q Client": "Tearsheets",
+    "Glenn Uploader": "Tearsheets",
     "Filtered Articles": "Content",
     "AGM Allocation": "AGM",
     "AGM CO": "AGM",
