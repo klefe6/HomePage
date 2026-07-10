@@ -30,33 +30,33 @@ def _built_sites_config_site_keys():
 
 
 def test_tcp_tkp_in_site_by_key_when_in_sites():
-    """When TCP Tearsheet and TKP Tearsheet are in sites, they must be in site_by_key."""
+    """Primary route-level TKP/TCP cards must be in site_by_key."""
     names = {s["name"] for s in sites}
-    if "TCP Tearsheet" in names:
-        assert "tcp-tearsheet" in site_by_key, "TCP Tearsheet must map to site_key tcp-tearsheet"
-    if "TKP Tearsheet" in names:
-        assert "tkp-tearsheet" in site_by_key, "TKP Tearsheet must map to site_key tkp-tearsheet"
+    if "TKP Client" in names:
+        assert "tkp-client" in site_by_key, "TKP Client must map to site_key tkp-client"
+    if "TCP Client" in names:
+        assert "tcp-client" in site_by_key, "TCP Client must map to site_key tcp-client"
 
 
 def test_tcp_tkp_in_built_sites_config_when_enabled():
-    """When TCP/TKP are enabled (in sites list), they appear in the built sites_config shape."""
+    """When TKP/TCP client cards are enabled, they appear in the built sites_config shape."""
     config_keys = _built_sites_config_site_keys()
     names = {s["name"] for s in sites}
-    if "TCP Tearsheet" in names:
-        assert "tcp-tearsheet" in config_keys, "sites_config must include tcp-tearsheet when TCP Tearsheet is enabled"
-    if "TKP Tearsheet" in names:
-        assert "tkp-tearsheet" in config_keys, "sites_config must include tkp-tearsheet when TKP Tearsheet is enabled"
+    if "TCP Client" in names:
+        assert "tcp-client" in config_keys, "sites_config must include tcp-client when TCP Client is enabled"
+    if "TKP Client" in names:
+        assert "tkp-client" in config_keys, "sites_config must include tkp-client when TKP Client is enabled"
 
 
 def test_sites_config_json_route_returns_tcp_tkp_when_enabled(client):
-    """GET /sites_config.json returns entries for TCP and TKP when they are in sites."""
-    r = client.get("/sites_config.json")
+    """GET /sites_config.json returns entries for TKP/TCP client cards when enabled."""
+    r = client.get("/sites_config.json", headers={"Authorization": "Basic a2trOmtr"})
     assert r.status_code == 200
     data = r.get_json()
     assert isinstance(data, list)
     keys = [e["site_key"] for e in data]
     names = {s["name"] for s in sites}
-    if "TCP Tearsheet" in names:
-        assert "tcp-tearsheet" in keys
-    if "TKP Tearsheet" in names:
-        assert "tkp-tearsheet" in keys
+    if "TCP Client" in names:
+        assert "tcp-client" in keys
+    if "TKP Client" in names:
+        assert "tkp-client" in keys

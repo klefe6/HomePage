@@ -342,6 +342,31 @@ SERVICE_PORTS = {
     "SR3 Dashboard": 8702,
 }
 
+# Route-level tearsheet cards share process control with their parent tearsheet service.
+_SERVICE_CONTROL_ALIASES: Dict[str, str] = {
+    "TKP Client": "TKP Tearsheet",
+    "TKP Admin": "TKP Tearsheet",
+    "TCP Client": "TCP Tearsheet",
+    "TCP Admin": "TCP Tearsheet",
+    "Y&Q Client": "Y&Q Tearsheet",
+    "AGM Client": "AGM Tearsheet",
+    "AGM Admin": "AGM Tearsheet",
+    "AGM Portal": "AGM Tearsheet",
+}
+for _alias, _source in _SERVICE_CONTROL_ALIASES.items():
+    if _source in SERVICE_FOLDERS:
+        SERVICE_FOLDERS[_alias] = SERVICE_FOLDERS[_source]
+    if _source in SERVICE_BAT_FILES:
+        SERVICE_BAT_FILES[_alias] = SERVICE_BAT_FILES[_source]
+    if _source in SERVICE_PORTS:
+        SERVICE_PORTS[_alias] = SERVICE_PORTS[_source]
+
+
+def _service_control_name(site_name: str) -> str:
+    """Resolve display card name to underlying process-control service name."""
+    return _SERVICE_CONTROL_ALIASES.get(site_name, site_name)
+
+
 def _count_project_stats(folder_path: str) -> Tuple[int, int]:
     """
     Return (file_count, loc_total) for project at folder_path.
@@ -395,11 +420,82 @@ def _ensure_site_keys(sites_list: List[Dict[str, Any]]) -> None:
         site["site_key"] = key
 
 
-# Services listed in strict alphabetical order by name
-sites = [
+# Dashboard layout groups (two top-level sections in the UI).
+DASHBOARD_GROUP_TEARSHEETS = "Tearsheets"
+DASHBOARD_GROUP_OTHER = "Other Websites"
+
+# Primary tearsheet route cards (shown first under the Tearsheets group).
+_PRIMARY_TEARSHEET_SITES: List[Dict[str, Any]] = [
+    {
+        "name": "TKP Client",
+        "url": "https://tkp-ts.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8301/",
+        "description": "TKP client tearsheet",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "TKP Admin",
+        "url": "https://tkp-admin.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8301/admin",
+        "description": "TKP admin portal",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "TCP Client",
+        "url": "https://tcp-ts.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8302/",
+        "description": "TCP client tearsheet",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "TCP Admin",
+        "url": "https://tcp-admin.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8302/admin",
+        "description": "TCP admin portal",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "AGM Client",
+        "url": "https://agm-ts.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8304/",
+        "description": "AGM client tearsheet",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "AGM Admin",
+        "url": "https://agm-admin.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8304/admin",
+        "description": "AGM admin portal",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "AGM Portal",
+        "url": "https://agm-portal.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8304/admin",
+        "description": "AGM participating-accounts portal (currently lands at /admin)",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "Y&Q Client",
+        "url": "https://yq-ts.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8303/",
+        "description": "Y&Q client tearsheet",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+]
+
+# Remaining services (alphabetical); legacy single-route tearsheet entries removed.
+_OTHER_SITES: List[Dict[str, Any]] = [
     {"name": "AGM Allocation",              "url": "https://agm1.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:8511", "description": "Algominds (AGM) — allocation Excel + email generator (Flask, port 8511)"},
     {"name": "AGM CO",                      "url": "https://agmco.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:8512/health", "description": "Algominds Client Onboarding tracker (port 8512, Basic Auth; health: /health; public: agmco.hcresearch.ltd)"},
-    {"name": "AGM Tearsheet",               "url": "https://agm-ts.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:8304", "description": "AGM (Algominds Financial LLC) tearsheet generator and viewer"},
     {"name": "Agent Control Center",        "url": "https://agents.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8601", "description": "AI agent management and control interface"},
     {"name": "Almanac",                     "url": "https://almanac.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8105", "description": "Trading almanac with historical market patterns"},
     {"name": "BTC Cycle Analysis",          "url": "https://btc.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8801", "description": "BTC cycle sector RS analysis with statistical rigor"},
@@ -409,6 +505,7 @@ sites = [
     {"name": "CTA Outreach Backend",        "url": "https://ctabackend.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8902", "description": "CTA Outreach FastAPI backend service"},
     {"name": "ES Options",                  "url": "https://options.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8081", "description": "ES options data and analysis dashboard"},
     {"name": "Filtered Articles",           "url": "https://articles.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8401", "description": "Article sharing and filtering system"},
+    {"name": "Gold Maker",                  "url": "https://tgm-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8075", "description": "Gold Maker tearsheet tool"},
     {"name": "Homepage",                    "url": "https://home.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8005", "description": "Main homepage dashboard with service links"},
     # {"name": "Price Dashboard",             "url": "https://p.fast-ticker.com", "localhost_url": "http://127.0.0.1:8002", "description": "Real-time price dashboard with market data visualization"},
     {"name": "QuantLab Monitor",            "url": "https://quantlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8103", "description": "QuantLab monitoring dashboard for trading strategies"},
@@ -418,111 +515,32 @@ sites = [
     {"name": "SR3 Dashboard",               "url": "https://sr3-v2.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8702", "description": "SR3 rates volatility dashboard"},
     {"name": "Strategy Optimizer",          "url": "https://optimizer.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8004", "description": "Strategy optimization and backtesting tool"},
     {"name": "TGM Tearsheet",               "url": "https://tgm-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8075", "description": "TGM trading tearsheet generator and viewer"},
-    {"name": "TCP Tearsheet",               "url": "https://tcp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8302", "description": "TCP trading tearsheet generator and viewer"},
-    {"name": "TKP Tearsheet",               "url": "https://tkp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8301", "description": "TKP trading tearsheet generator and viewer"},
     {"name": "VizLab",                      "url": "https://vizlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8110", "description": "3D quantitative data visualization platform"},
-    {"name": "Y&Q Tearsheet",               "url": "https://yq-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8303", "description": "Y&Q trading tearsheet generator and viewer"},
 ]
+
+sites = _PRIMARY_TEARSHEET_SITES + sorted(_OTHER_SITES, key=lambda s: s["name"])
 _ensure_site_keys(sites)
 site_by_key: Dict[str, Dict[str, Any]] = {s["site_key"]: s for s in sites}
 
 
-def _assert_tcp_tkp_in_config_when_enabled() -> None:
-    """Runtime assert: when TCP/TKP are in sites by name, they must appear in site_by_key."""
-    site_names = {s["name"] for s in sites}
-    if "TCP Tearsheet" in site_names and "tcp-tearsheet" not in site_by_key:
-        raise AssertionError("TCP Tearsheet is in sites but site_key 'tcp-tearsheet' missing from site_by_key")
-    if "TKP Tearsheet" in site_names and "tkp-tearsheet" not in site_by_key:
-        raise AssertionError("TKP Tearsheet is in sites but site_key 'tkp-tearsheet' missing from site_by_key")
+def _assert_primary_tearsheet_site_keys() -> None:
+    """Runtime assert: primary route-level tearsheet cards are registered."""
+    expected = (
+        "tkp-client",
+        "tkp-admin",
+        "tcp-client",
+        "tcp-admin",
+        "agm-client",
+        "agm-admin",
+        "agm-portal",
+        "y-q-client",
+    )
+    missing = [k for k in expected if k not in site_by_key]
+    if missing:
+        raise AssertionError(f"Missing primary tearsheet site_key(s): {', '.join(missing)}")
 
 
-_assert_tcp_tkp_in_config_when_enabled()
-
-
-# Quick-nav tearsheet cards (debug dashboard top section; does not affect site health checks).
-# AGM Portal local URL: legacy mode serves the participating-accounts portal landing at /admin
-# (same path as admin portal today; dedicated portal port 8334 is planned, not launched).
-TEARSHEET_NAV_GROUPS: List[Dict[str, Any]] = [
-    {
-        "program": "TKP",
-        "cards": [
-            {
-                "mode": "Client",
-                "local_url": "http://127.0.0.1:8301/",
-                "public_url": "https://tkp-ts.hcresearch.ltd",
-                "note": "",
-            },
-            {
-                "mode": "Admin",
-                "local_url": "http://127.0.0.1:8301/admin",
-                "public_url": "https://tkp-admin.hcresearch.ltd",
-                "note": "public URL pending DNS",
-            },
-        ],
-    },
-    {
-        "program": "TCP",
-        "cards": [
-            {
-                "mode": "Client",
-                "local_url": "http://127.0.0.1:8302/",
-                "public_url": "https://tcp-ts.hcresearch.ltd",
-                "note": "",
-            },
-            {
-                "mode": "Admin",
-                "local_url": "http://127.0.0.1:8302/admin",
-                "public_url": "https://tcp-admin.hcresearch.ltd",
-                "note": "public URL pending DNS",
-            },
-        ],
-    },
-    {
-        "program": "AGM",
-        "cards": [
-            {
-                "mode": "Client",
-                "local_url": "http://127.0.0.1:8304/",
-                "public_url": "https://agm-ts.hcresearch.ltd",
-                "note": "",
-            },
-            {
-                "mode": "Admin",
-                "local_url": "http://127.0.0.1:8304/admin",
-                "public_url": "https://agm-admin.hcresearch.ltd",
-                "note": "public URL pending DNS",
-            },
-            {
-                "mode": "Portal",
-                "local_url": "http://127.0.0.1:8304/admin",
-                "public_url": "https://agm-portal.hcresearch.ltd",
-                "note": "portal landing at /admin (legacy port 8304)",
-            },
-        ],
-    },
-    {
-        "program": "Y&Q",
-        "cards": [
-            {
-                "mode": "Client",
-                "local_url": "http://127.0.0.1:8303/",
-                "public_url": "https://yq-ts.hcresearch.ltd",
-                "note": "",
-            },
-        ],
-    },
-    {
-        "program": "Glenn Uploader",
-        "cards": [
-            {
-                "mode": "App",
-                "local_url": "http://127.0.0.1:5173/",
-                "public_url": "https://uploader.hcresearch.ltd",
-                "note": "Vite dev UI; API at http://127.0.0.1:8090/api",
-            },
-        ],
-    },
-]
+_assert_primary_tearsheet_site_keys()
 
 
 # Display-only dashboard categories (sorting / labels only; no effect on ports or health).
@@ -541,6 +559,14 @@ _DASHBOARD_CATEGORY_BY_NAME: Dict[str, str] = {
     "TCP Tearsheet": "Tearsheets",
     "TKP Tearsheet": "Tearsheets",
     "Y&Q Tearsheet": "Tearsheets",
+    "TKP Client": "Tearsheets",
+    "TKP Admin": "Tearsheets",
+    "TCP Client": "Tearsheets",
+    "TCP Admin": "Tearsheets",
+    "AGM Client": "Tearsheets",
+    "AGM Admin": "Tearsheets",
+    "AGM Portal": "Tearsheets",
+    "Y&Q Client": "Tearsheets",
     "Filtered Articles": "Content",
     "AGM Allocation": "AGM",
     "AGM CO": "AGM",
@@ -554,8 +580,11 @@ _DASHBOARD_CATEGORY_BY_NAME: Dict[str, str] = {
 }
 
 
-def _dashboard_display_category(site_name: str) -> str:
-    return _DASHBOARD_CATEGORY_BY_NAME.get(site_name, "Other")
+def _dashboard_display_category(site: Dict[str, Any]) -> str:
+    explicit = site.get("category")
+    if explicit:
+        return str(explicit)
+    return _DASHBOARD_CATEGORY_BY_NAME.get(site.get("name", ""), "Other")
 
 
 def _dashboard_localhost_display_port(localhost_url: str) -> str:
@@ -1094,17 +1123,19 @@ def index():
     t_page_start = time.perf_counter() if _DIAG_ENABLED else 0
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    table_data = []
+    tearsheet_sites: List[Dict[str, Any]] = []
+    other_sites: List[Dict[str, Any]] = []
     for site in sites:
         status_url = site.get('localhost_url') or site['url']
-        full_folder_path = SERVICE_FOLDERS.get(site['name'], '')
+        control_name = _service_control_name(site['name'])
+        full_folder_path = SERVICE_FOLDERS.get(control_name, '')
         folder_display = get_folder_display(full_folder_path)
-        table_data.append({
+        row = {
           'site_key':   site['site_key'],
           'name':      site['name'],
           'url':       site['url'],
           'localhost_url': site.get('localhost_url', ''),
-          'category': _dashboard_display_category(site['name']),
+          'category': _dashboard_display_category(site),
           'display_port': _dashboard_localhost_display_port(site.get('localhost_url', '')),
           'folder_path': full_folder_path,
           'folder_display': folder_display,
@@ -1116,7 +1147,13 @@ def index():
           'metrics_status': 'not_computed',
           'status':    'Checking...',
           'since':     now
-        })
+        }
+        if site.get('dashboard_group') == DASHBOARD_GROUP_TEARSHEETS:
+            tearsheet_sites.append(row)
+        else:
+            other_sites.append(row)
+
+    table_data = tearsheet_sites + other_sites
 
     if _DIAG_ENABLED:
         elapsed = time.perf_counter() - t_page_start
@@ -1130,9 +1167,10 @@ def index():
 
     return render_template(
       'index.html',
-      sites=table_data,
+      tearsheet_sites=tearsheet_sites,
+      other_sites=other_sites,
+      sites_total=len(table_data),
       sites_config=sites_config_json,
-      tearsheet_nav_groups=TEARSHEET_NAV_GROUPS,
       is_metrics_admin=bool(session.get("metrics_admin")),
     )
 
@@ -1152,7 +1190,7 @@ def check_site(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'site_key': site_key, 'status': 'Offline', 'reason': 'Unknown site_key'})
-    service_name = site['name']
+    service_name = _service_control_name(site['name'])
     status_url = site.get('localhost_url') or site['url']
     status, reason = check_service_health(service_name, status_url)
     return jsonify({
@@ -1171,7 +1209,7 @@ def get_project_metrics(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    folder_path = SERVICE_FOLDERS.get(site['name'], '')
+    folder_path = SERVICE_FOLDERS.get(_service_control_name(site['name']), '')
     if not folder_path:
         return jsonify({
             'success': True,
@@ -1268,7 +1306,7 @@ def _run_metrics_job(job_id: str) -> None:
     ids_to_compute: List[str] = []
     for sid in valid_ids:
         site = site_by_key[sid]
-        folder_path = SERVICE_FOLDERS.get(site["name"], "")
+        folder_path = SERVICE_FOLDERS.get(_service_control_name(site["name"]), "")
         if not folder_path:
             with _metrics_jobs_lock:
                 j = _metrics_jobs.get(job_id)
@@ -1300,7 +1338,7 @@ def _run_metrics_job(job_id: str) -> None:
     done = total - len(ids_to_compute)
     for i, sid in enumerate(ids_to_compute):
         site = site_by_key[sid]
-        folder_path = SERVICE_FOLDERS.get(site["name"], "")
+        folder_path = SERVICE_FOLDERS.get(_service_control_name(site["name"]), "")
         val = 0
         status_str = "computed_now"
         if folder_path and scan_directory:
@@ -1530,7 +1568,7 @@ def compute_metrics_batch():
         breakdown_by_id: Dict[str, Dict[str, Any]] = {} if include_breakdown else {}
         for sid in valid_ids:
             site = site_by_key[sid]
-            folder_path = SERVICE_FOLDERS.get(site['name'], '')
+            folder_path = SERVICE_FOLDERS.get(_service_control_name(site['name']), '')
             if not folder_path:
                 results[str(sid)] = 0
                 cache_status_by_id[str(sid)] = 'computed_now'
@@ -1566,7 +1604,7 @@ def compute_metrics_batch():
 
         for sid in ids_to_compute:
             site = site_by_key[sid]
-            folder_path = SERVICE_FOLDERS.get(site['name'], '')
+            folder_path = SERVICE_FOLDERS.get(_service_control_name(site['name']), '')
             result = scan_directory(
                 folder_path,
                 max_file_bytes=cfg["max_file_bytes"],
@@ -1619,11 +1657,13 @@ def debug_health(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'error': 'Invalid site_key'}), 400
-    service_name = site['name']
+    display_name = site['name']
+    service_name = _service_control_name(display_name)
     status_url = site.get('localhost_url') or site['url']
     
     result = {
-        'service_name': service_name,
+        'service_name': display_name,
+        'control_service': service_name,
         'status_url': status_url,
         'service_folder': SERVICE_FOLDERS.get(service_name, 'NOT FOUND'),
         'bat_file': SERVICE_BAT_FILES.get(service_name, 'NOT FOUND'),
@@ -1744,7 +1784,7 @@ def kill_service(site_key: str):
         site = site_by_key.get(site_key)
         if not site:
             return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-        service_name = site['name']
+        service_name = _service_control_name(site['name'])
         port = SERVICE_PORTS.get(service_name)
         
         if not port:
@@ -1838,7 +1878,7 @@ def start_service(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    service_name = site['name']
+    service_name = _service_control_name(site['name'])
     bat_file = SERVICE_BAT_FILES.get(service_name)
     port = SERVICE_PORTS.get(service_name)
     
@@ -1938,7 +1978,7 @@ def get_service_pids(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    service_name = site['name']
+    service_name = _service_control_name(site['name'])
     port = SERVICE_PORTS.get(service_name)
     
     if not port:
@@ -1970,7 +2010,7 @@ def open_folder(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    service_name = site['name']
+    service_name = _service_control_name(site['name'])
     folder_path = SERVICE_FOLDERS.get(service_name, '')
     
     if not folder_path:
@@ -2002,7 +2042,7 @@ def get_folder_path(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    service_name = site['name']
+    service_name = _service_control_name(site['name'])
     folder_path = SERVICE_FOLDERS.get(service_name, '')
     
     if not folder_path:
@@ -2024,7 +2064,7 @@ def _reboot_service_internal(site_key: str, *, quick: bool = False) -> Tuple[Dic
         site = site_by_key.get(site_key)
         if not site:
             return {'success': False, 'error': 'Invalid site_key'}, 400
-        service_name = site['name']
+        service_name = _service_control_name(site['name'])
         port = SERVICE_PORTS.get(service_name)
         bat_file = SERVICE_BAT_FILES.get(service_name)
 

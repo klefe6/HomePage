@@ -1,5 +1,5 @@
 """
-Unit tests for tearsheet quick-nav cards on the debug dashboard.
+Unit tests for tearsheet route cards on the debug dashboard.
 """
 
 import sys
@@ -11,8 +11,15 @@ _parent = Path(__file__).resolve().parent.parent
 if str(_parent) not in sys.path:
     sys.path.insert(0, str(_parent))
 
-import debug
-from debug import TEARSHEET_NAV_GROUPS, app
+from debug import (
+    DASHBOARD_GROUP_TEARSHEETS,
+    DASHBOARD_GROUP_OTHER,
+    _PRIMARY_TEARSHEET_SITES,
+    _OTHER_SITES,
+    app,
+    site_by_key,
+    sites,
+)
 
 
 @pytest.fixture
@@ -20,32 +27,47 @@ def client():
     return app.test_client()
 
 
-def _card_counts():
-    counts = {}
-    for group in TEARSHEET_NAV_GROUPS:
-        counts[group["program"]] = len(group["cards"])
-    return counts
+def test_primary_tearsheet_card_names():
+    names = [s["name"] for s in _PRIMARY_TEARSHEET_SITES]
+    assert names == [
+        "TKP Client",
+        "TKP Admin",
+        "TCP Client",
+        "TCP Admin",
+        "AGM Client",
+        "AGM Admin",
+        "AGM Portal",
+        "Y&Q Client",
+    ]
 
 
-def test_tearsheet_nav_card_counts():
-    counts = _card_counts()
-    assert counts == {"TKP": 2, "TCP": 2, "AGM": 3, "Y&Q": 1, "Glenn Uploader": 1}
+def test_no_legacy_single_route_tearsheets_in_other_group():
+    other_names = {s["name"] for s in _OTHER_SITES}
+    assert "TKP Tearsheet" not in other_names
+    assert "TCP Tearsheet" not in other_names
+    assert "AGM Tearsheet" not in other_names
+    assert "Y&Q Tearsheet" not in other_names
 
 
-def test_tearsheet_nav_required_fields():
-    for group in TEARSHEET_NAV_GROUPS:
-        assert group["program"]
-        for card in group["cards"]:
-            assert card["mode"]
-            assert card["local_url"].startswith("http://127.0.0.1:")
-            assert card["public_url"].startswith("https://")
+def test_dashboard_groups():
+    tearsheet_count = sum(
+        1 for s in sites if s.get("dashboard_group") == DASHBOARD_GROUP_TEARSHEETS
+    )
+    other_count = len(sites) - tearsheet_count
+    assert tearsheet_count == 8
+    assert other_count == len(_OTHER_SITES)
 
 
-def test_index_includes_tearsheets_section(client):
+def test_index_renders_grouped_service_cards(client):
     r = client.get("/", headers={"Authorization": "Basic a2trOmtr"})
     assert r.status_code == 200
     html = r.get_data(as_text=True)
-    assert "Tearsheets" in html
-    assert "http://127.0.0.1:8301/" in html
-    assert "https://agm-portal.hcresearch.ltd" in html
-    assert "https://uploader.hcresearch.ltd" in html
+    assert 'id="tearsheets-heading">Tearsheets<' in html
+    assert 'id="other-websites-heading">Other Websites<' in html
+    assert "tearsheets-section" not in html
+    assert 'class="ts-card"' not in html
+    for title in ("TKP Client", "TKP Admin", "AGM Portal"):
+        assert title in html
+    assert "Y&amp;Q Client" in html or "Y&Q Client" in html
+    assert "TKP Tearsheet" not in html
+    assert site_by_key["tkp-client"]["name"] == "TKP Client"
