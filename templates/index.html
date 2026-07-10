@@ -400,6 +400,119 @@
       gap: 14px;
     }
 
+    /* ─────────────────────────── TEARSHEETS NAV ─────────────────── */
+    .tearsheets-section {
+      margin-bottom: 28px;
+    }
+    .tearsheets-section__head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .tearsheets-section__title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--text);
+    }
+    .tearsheets-section__hint {
+      font-size: 12px;
+      color: var(--text-3);
+    }
+    .tearsheets-programs {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .tearsheets-program {
+      padding: 16px;
+      border: 1px solid var(--border);
+      border-radius: var(--r-xl);
+      background: rgba(13,21,38,0.55);
+    }
+    .tearsheets-program__label {
+      margin: 0 0 12px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--blue-2);
+    }
+    .tearsheets-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 12px;
+    }
+    .ts-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--r-lg);
+      background: var(--surface);
+      transition: border-color .2s, transform .15s;
+    }
+    .ts-card:hover {
+      border-color: var(--border-2);
+      transform: translateY(-2px);
+    }
+    .ts-card__mode {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .ts-card__links {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ts-card__link {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: rgba(255,255,255,0.02);
+      color: var(--text-2);
+      font-size: 12px;
+      text-decoration: none;
+      transition: border-color .15s, color .15s, background .15s;
+    }
+    .ts-card__link:hover {
+      border-color: rgba(59,130,246,0.45);
+      color: var(--text);
+      background: rgba(59,130,246,0.08);
+    }
+    .ts-card__link-tag {
+      flex-shrink: 0;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-3);
+      min-width: 44px;
+    }
+    .ts-card__link-url {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: inherit;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ts-card__note {
+      margin: 0;
+      font-size: 11px;
+      color: var(--text-3);
+      line-height: 1.4;
+    }
+
     /* ─────────────────────────── CARD ───────────────────────────── */
     .card {
       position: relative;
@@ -1020,6 +1133,41 @@
     <span class="status-banner__msg" id="status-banner-text">Checking services…</span>
     <span class="status-banner__detail" id="status-banner-detail"></span>
   </div>
+
+  <!-- ══════════════════════════ TEARSHEETS NAV ══════════════════════════ -->
+  <section class="tearsheets-section" aria-label="Tearsheets quick navigation">
+    <div class="tearsheets-section__head">
+      <h2 class="tearsheets-section__title">Tearsheets</h2>
+      <span class="tearsheets-section__hint">Client · Admin · Portal links</span>
+    </div>
+    <div class="tearsheets-programs">
+      {% for group in tearsheet_nav_groups %}
+      <div class="tearsheets-program">
+        <h3 class="tearsheets-program__label">{{ group.program }}</h3>
+        <div class="tearsheets-cards">
+          {% for card in group.cards %}
+          <article class="ts-card">
+            <div class="ts-card__mode">{{ card.mode }}</div>
+            <div class="ts-card__links">
+              <a class="ts-card__link" href="{{ card.local_url }}" target="_blank" rel="noopener" title="{{ card.local_url }}">
+                <span class="ts-card__link-tag">Local</span>
+                <span class="ts-card__link-url">{{ card.local_url }}</span>
+              </a>
+              <a class="ts-card__link" href="{{ card.public_url }}" target="_blank" rel="noopener" title="{{ card.public_url }}">
+                <span class="ts-card__link-tag">Public</span>
+                <span class="ts-card__link-url">{{ card.public_url }}</span>
+              </a>
+            </div>
+            {% if card.note %}
+            <p class="ts-card__note">{{ card.note }}</p>
+            {% endif %}
+          </article>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
 
   <!-- ══════════════════════════ METRICS BAR ══════════════════════════ -->
   <div class="metrics-bar" id="metrics-bar">

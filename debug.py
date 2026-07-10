@@ -439,6 +439,81 @@ def _assert_tcp_tkp_in_config_when_enabled() -> None:
 _assert_tcp_tkp_in_config_when_enabled()
 
 
+# Quick-nav tearsheet cards (debug dashboard top section; does not affect site health checks).
+# AGM Portal local URL: legacy mode serves the participating-accounts portal landing at /admin
+# (same path as admin portal today; dedicated portal port 8334 is planned, not launched).
+TEARSHEET_NAV_GROUPS: List[Dict[str, Any]] = [
+    {
+        "program": "TKP",
+        "cards": [
+            {
+                "mode": "Client",
+                "local_url": "http://127.0.0.1:8301/",
+                "public_url": "https://tkp-ts.hcresearch.ltd",
+                "note": "",
+            },
+            {
+                "mode": "Admin",
+                "local_url": "http://127.0.0.1:8301/admin",
+                "public_url": "https://tkp-admin.hcresearch.ltd",
+                "note": "public URL pending DNS",
+            },
+        ],
+    },
+    {
+        "program": "TCP",
+        "cards": [
+            {
+                "mode": "Client",
+                "local_url": "http://127.0.0.1:8302/",
+                "public_url": "https://tcp-ts.hcresearch.ltd",
+                "note": "",
+            },
+            {
+                "mode": "Admin",
+                "local_url": "http://127.0.0.1:8302/admin",
+                "public_url": "https://tcp-admin.hcresearch.ltd",
+                "note": "public URL pending DNS",
+            },
+        ],
+    },
+    {
+        "program": "AGM",
+        "cards": [
+            {
+                "mode": "Client",
+                "local_url": "http://127.0.0.1:8304/",
+                "public_url": "https://agm-ts.hcresearch.ltd",
+                "note": "",
+            },
+            {
+                "mode": "Admin",
+                "local_url": "http://127.0.0.1:8304/admin",
+                "public_url": "https://agm-admin.hcresearch.ltd",
+                "note": "public URL pending DNS",
+            },
+            {
+                "mode": "Portal",
+                "local_url": "http://127.0.0.1:8304/admin",
+                "public_url": "https://agm-portal.hcresearch.ltd",
+                "note": "portal landing at /admin (legacy port 8304)",
+            },
+        ],
+    },
+    {
+        "program": "Y&Q",
+        "cards": [
+            {
+                "mode": "Client",
+                "local_url": "http://127.0.0.1:8303/",
+                "public_url": "https://yq-ts.hcresearch.ltd",
+                "note": "",
+            },
+        ],
+    },
+]
+
+
 # Display-only dashboard categories (sorting / labels only; no effect on ports or health).
 _DASHBOARD_CATEGORY_BY_NAME: Dict[str, str] = {
     "Homepage": "Platform",
@@ -1046,6 +1121,7 @@ def index():
       'index.html',
       sites=table_data,
       sites_config=sites_config_json,
+      tearsheet_nav_groups=TEARSHEET_NAV_GROUPS,
       is_metrics_admin=bool(session.get("metrics_admin")),
     )
 
