@@ -400,6 +400,17 @@
       gap: 14px;
     }
 
+    .dashboard-block {
+      margin-bottom: 32px;
+    }
+    .dashboard-block__title {
+      margin: 0 0 14px;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--text);
+    }
+
     /* ─────────────────────────── CARD ───────────────────────────── */
     .card {
       position: relative;
@@ -713,6 +724,11 @@
     }
     .card.is-online  .status-badge { color: var(--green-2);  border-color: var(--green-ring); background: var(--green-bg); }
     .card.is-offline .status-badge { color: var(--red-2);    border-color: var(--red-ring);   background: var(--red-bg); }
+    /* Partial: a multi-process service with only some of its ports listening
+       (e.g. Glenn backend alive on 8091, Vite frontend dead on 5173). Amber, so
+       it reads as degraded rather than either healthy or fully down. */
+    .card.is-partial .status-badge { color: #b45309; border-color: rgba(217,119,6,.45); background: rgba(245,158,11,.12); }
+    .card.is-partial { border-color: rgba(217,119,6,.45); }
     .card.is-starting .status-badge{ color: var(--amber-2);  border-color: var(--amber-ring); background: var(--amber-bg); }
 
     .since-txt {
@@ -961,6 +977,132 @@
 
 <div class="app">
 
+{% macro service_card(site) %}
+    <article
+      id="card-{{ site.site_key }}"
+      class="card"
+      data-site-key="{{ site.site_key }}"
+      data-name="{{ site.name|e }}"
+      data-category="{{ site.category|e }}"
+      data-port="{{ site.display_port|e }}"
+      data-desc="{{ site.description|e }}"
+      data-status="checking"
+      data-url="{{ site.url|e }}"
+      data-localhost="{{ site.localhost_url|default('', true)|e }}"
+      data-since="{{ site.since|e }}"
+      data-files=""
+      data-loc=""
+    >
+      <div class="card-head">
+        <div class="avatar" aria-hidden="true">{{ site.name[:2] | upper }}</div>
+        <div class="card-title">
+          <h3 class="card-name" title="{{ site.name|e }}">{{ site.name }}</h3>
+          {% if site.description %}
+          <p class="card-desc">{{ site.description }}</p>
+          {% endif %}
+        </div>
+        <div class="more-menu">
+          <button class="more-btn" type="button" data-action="menu" aria-label="More actions" aria-haspopup="true" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
+          </button>
+          <div class="dropdown" role="menu">
+            <button type="button" data-action="open-folder">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+              Open folder
+            </button>
+            <button type="button" data-action="copy-path">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              Copy folder path
+            </button>
+            <a href="{{ site.url }}" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              Open public URL
+            </a>
+            {% if site.localhost_url %}
+            <a href="{{ site.localhost_url }}" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6v6H9z"/></svg>
+              Open local URL
+            </a>
+            {% endif %}
+            <button type="button" data-action="refresh-one">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.4 6.36"/><path d="M3 12a9 9 0 0 1 15.4-6.36"/></svg>
+              Refresh status
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-compact-meta">
+        <span class="cc-cat">{{ site.category }}</span>
+        <span class="cc-port">Port {{ site.display_port }}</span>
+      </div>
+
+      <div class="card-divider"></div>
+
+      <div class="card-stats">
+        <div class="stat">
+          <span class="stat__lbl">Files</span>
+          <span class="stat__val dim" data-field="files">—</span>
+        </div>
+        <div class="stat">
+          <span class="stat__lbl">LOC</span>
+          <span class="stat__val dim" data-field="loc">—</span>
+        </div>
+        <div class="stat">
+          <span class="stat__lbl">PID(s)</span>
+          <span class="stat__val dim" data-field="pids">—</span>
+        </div>
+        <div class="stat">
+          <span class="stat__lbl">Checked</span>
+          <span class="stat__val dim" data-field="checked">—</span>
+        </div>
+      </div>
+
+      <div class="card-divider"></div>
+
+      <div class="card-status-row">
+        <span class="status-badge" data-field="status">
+          <span class="blip"></span>Checking…
+        </span>
+        <span class="since-txt">{{ site.since }}</span>
+      </div>
+
+      <div class="link-pills">
+        <a class="link-pill" href="{{ site.url }}" target="_blank" rel="noopener" title="{{ site.url }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z"/></svg>
+          public
+        </a>
+        {% if site.localhost_url %}
+        <a class="link-pill" href="{{ site.localhost_url }}" target="_blank" rel="noopener" title="{{ site.localhost_url }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/></svg>
+          local
+        </a>
+        {% endif %}
+      </div>
+
+      <div class="card-actions">
+        <button type="button" class="action-btn btn-start"  data-action="start"  aria-label="Start {{ site.name }}">
+          <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+          Start
+        </button>
+        <button type="button" class="action-btn btn-reboot" data-action="reboot" aria-label="Reboot {{ site.name }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.4 6.36L3 16"/><path d="M3 12a9 9 0 0 1 15.4-6.36L21 8"/></svg>
+          Reboot
+        </button>
+        <button type="button" class="action-btn btn-kill"   data-action="kill"   aria-label="Kill {{ site.name }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          Kill
+        </button>
+      </div>
+
+      <div class="confirm-bar" data-role="confirm">
+        <span class="confirm-bar__text"></span>
+        <button type="button" class="confirm-btn" data-action="confirm-cancel">Cancel</button>
+        <button type="button" class="confirm-btn danger" data-action="confirm-ok">Confirm</button>
+      </div>
+    </article>
+{% endmacro %}
+
   <!-- ══════════════════════════ TOPBAR ══════════════════════════ -->
   <header class="topbar" id="topbar">
     <div class="brand">
@@ -969,7 +1111,7 @@
     </div>
 
     <div class="kpi-row" id="kpi-row">
-      <span class="kpi"><span class="dot" style="background:var(--text-3)"></span><strong id="stat-total">{{ sites|length }}</strong>&nbsp;total</span>
+      <span class="kpi"><span class="dot" style="background:var(--text-3)"></span><strong id="stat-total">{{ sites_total }}</strong>&nbsp;total</span>
       <span class="kpi kpi--green"><span class="dot"></span><strong id="stat-online">0</strong>&nbsp;online</span>
       <span class="kpi kpi--red"><span class="dot"></span><strong id="stat-offline">0</strong>&nbsp;offline</span>
       <span class="kpi" title="Checking or starting"><strong id="stat-pending">—</strong>&nbsp;pending</span>
@@ -1039,146 +1181,30 @@
     {% endif %}
   </div>
 
-  <!-- ══════════════════════════ GRID ══════════════════════════ -->
-  <main id="grid" class="grid">
-    {% for site in sites %}
-    <article
-      id="card-{{ site.site_key }}"
-      class="card"
-      data-site-key="{{ site.site_key }}"
-      data-name="{{ site.name|e }}"
-      data-category="{{ site.category|e }}"
-      data-port="{{ site.display_port|e }}"
-      data-desc="{{ site.description|e }}"
-      data-status="checking"
-      data-url="{{ site.url|e }}"
-      data-localhost="{{ site.localhost_url|default('', true)|e }}"
-      data-since="{{ site.since|e }}"
-      data-files=""
-      data-loc=""
-    >
-      <!-- Head -->
-      <div class="card-head">
-        <div class="avatar" aria-hidden="true">{{ site.name[:2] | upper }}</div>
-        <div class="card-title">
-          <h3 class="card-name" title="{{ site.name|e }}">{{ site.name }}</h3>
-          {% if site.description %}
-          <p class="card-desc">{{ site.description }}</p>
-          {% endif %}
-        </div>
-        <div class="more-menu">
-          <button class="more-btn" type="button" data-action="menu" aria-label="More actions" aria-haspopup="true" aria-expanded="false">
-            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
-          </button>
-          <div class="dropdown" role="menu">
-            <button type="button" data-action="open-folder">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-              Open folder
-            </button>
-            <button type="button" data-action="copy-path">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              Copy folder path
-            </button>
-            <a href="{{ site.url }}" target="_blank" rel="noopener">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-              Open public URL
-            </a>
-            {% if site.localhost_url %}
-            <a href="{{ site.localhost_url }}" target="_blank" rel="noopener">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6v6H9z"/></svg>
-              Open local URL
-            </a>
-            {% endif %}
-            <button type="button" data-action="refresh-one">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.4 6.36"/><path d="M3 12a9 9 0 0 1 15.4-6.36"/></svg>
-              Refresh status
-            </button>
-          </div>
-        </div>
+  <div id="dashboard-root">
+    <section class="dashboard-block" aria-labelledby="tearsheets-heading">
+      <h2 class="dashboard-block__title" id="tearsheets-heading">Tearsheets</h2>
+      <div id="grid-tearsheets" class="grid dashboard-grid">
+        {% for site in tearsheet_sites %}
+        {{ service_card(site) }}
+        {% endfor %}
       </div>
+    </section>
 
-      <div class="card-compact-meta">
-        <span class="cc-cat">{{ site.category }}</span>
-        <span class="cc-port">Port {{ site.display_port }}</span>
+    <section class="dashboard-block" aria-labelledby="other-websites-heading">
+      <h2 class="dashboard-block__title" id="other-websites-heading">Other Websites</h2>
+      <div id="grid-other" class="grid dashboard-grid">
+        {% for site in other_sites %}
+        {{ service_card(site) }}
+        {% endfor %}
       </div>
-
-      <div class="card-divider"></div>
-
-      <!-- Stats -->
-      <div class="card-stats">
-        <div class="stat">
-          <span class="stat__lbl">Files</span>
-          <span class="stat__val dim" data-field="files">—</span>
-        </div>
-        <div class="stat">
-          <span class="stat__lbl">LOC</span>
-          <span class="stat__val dim" data-field="loc">—</span>
-        </div>
-        <div class="stat">
-          <span class="stat__lbl">PID(s)</span>
-          <span class="stat__val dim" data-field="pids">—</span>
-        </div>
-        <div class="stat">
-          <span class="stat__lbl">Checked</span>
-          <span class="stat__val dim" data-field="checked">—</span>
-        </div>
-      </div>
-
-      <div class="card-divider"></div>
-
-      <!-- Status row -->
-      <div class="card-status-row">
-        <span class="status-badge" data-field="status">
-          <span class="blip"></span>Checking…
-        </span>
-        <span class="since-txt">{{ site.since }}</span>
-      </div>
-
-      <!-- Link pills -->
-      <div class="link-pills">
-        <a class="link-pill" href="{{ site.url }}" target="_blank" rel="noopener" title="{{ site.url }}">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10Z"/></svg>
-          public
-        </a>
-        {% if site.localhost_url %}
-        <a class="link-pill" href="{{ site.localhost_url }}" target="_blank" rel="noopener" title="{{ site.localhost_url }}">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/></svg>
-          local
-        </a>
-        {% endif %}
-      </div>
-
-      <!-- Actions -->
-      <div class="card-actions">
-        <button type="button" class="action-btn btn-start"  data-action="start"  aria-label="Start {{ site.name }}">
-          <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
-          Start
-        </button>
-        <button type="button" class="action-btn btn-reboot" data-action="reboot" aria-label="Reboot {{ site.name }}">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.4 6.36L3 16"/><path d="M3 12a9 9 0 0 1 15.4-6.36L21 8"/></svg>
-          Reboot
-        </button>
-        <button type="button" class="action-btn btn-kill"   data-action="kill"   aria-label="Kill {{ site.name }}">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-          Kill
-        </button>
-      </div>
-
-      <!-- Confirm bar -->
-      <div class="confirm-bar" data-role="confirm">
-        <span class="confirm-bar__text"></span>
-        <button type="button" class="confirm-btn" data-action="confirm-cancel">Cancel</button>
-        <button type="button" class="confirm-btn danger" data-action="confirm-ok">Confirm</button>
-      </div>
-
-    </article>
-    {% endfor %}
+    </section>
 
     <div class="empty-state" id="empty-state" hidden>
       <h3>No services match</h3>
       <p>Try clearing the search or switching the filter.</p>
     </div>
-  </main>
+  </div>
 
   <!-- Diagnostics -->
   <details class="diag" id="diag-panel">
@@ -1212,7 +1238,36 @@
   let filesLoaded = false, locLoaded = false, metricsComputing = false;
   let lastConfigRefresh = null;
 
-  const grid          = document.getElementById('grid');
+  const dashboardRoot = document.getElementById('dashboard-root');
+  const gridTearsheets = document.getElementById('grid-tearsheets');
+  const gridOther = document.getElementById('grid-other');
+  const dashboardGrids = [gridTearsheets, gridOther].filter(Boolean);
+
+  function getAllCards() {
+    return dashboardRoot ? Array.from(dashboardRoot.querySelectorAll('.dashboard-grid .card')) : [];
+  }
+
+  function sortCardsInGrid(gridEl, cards, mode, statusRank) {
+    cards.sort((a, b) => {
+      switch (mode) {
+        case 'name-asc':  return (a.dataset.name||'').localeCompare(b.dataset.name||'', undefined, { sensitivity:'base' });
+        case 'name-desc': return (b.dataset.name||'').localeCompare(a.dataset.name||'', undefined, { sensitivity:'base' });
+        case 'category-asc':
+          return (a.dataset.category||'').localeCompare(b.dataset.category||'', undefined, { sensitivity:'base' })
+            || (a.dataset.name||'').localeCompare(b.dataset.name||'', undefined, { sensitivity:'base' });
+        case 'category-desc':
+          return (b.dataset.category||'').localeCompare(a.dataset.category||'', undefined, { sensitivity:'base' })
+            || (a.dataset.name||'').localeCompare(b.dataset.name||'', undefined, { sensitivity:'base' });
+        case 'status':
+          return statusRank(a.dataset.status) - statusRank(b.dataset.status)
+            || (a.dataset.name||'').localeCompare(b.dataset.name||'', undefined, { sensitivity:'base' });
+        case 'files': return (Number(b.dataset.files)||-1) - (Number(a.dataset.files)||-1);
+        case 'loc':   return (Number(b.dataset.loc)||-1)   - (Number(a.dataset.loc)||-1);
+        default: return 0;
+      }
+    }).forEach(c => gridEl.appendChild(c));
+  }
+
   const appRoot       = document.querySelector('.app');
   const searchInput   = document.getElementById('search-input');
   const sortSelect    = document.getElementById('sort-select');
@@ -1287,26 +1342,30 @@
   function applyStatus(sk, name) {
     const card = $card(sk);
     if (!card) return;
-    card.classList.remove('is-online', 'is-offline', 'is-starting');
+    card.classList.remove('is-online', 'is-offline', 'is-partial', 'is-starting');
     if (name === 'online')   card.classList.add('is-online');
     if (name === 'offline')  card.classList.add('is-offline');
+    if (name === 'partial')  card.classList.add('is-partial');
     if (name === 'starting') card.classList.add('is-starting');
     card.dataset.status = name;
     const badge = $field(sk, 'status');
     if (badge) {
-      const label = { online: 'Online', offline: 'Offline', checking: 'Checking…', starting: 'Starting…' }[name] || name;
+      const label = { online: 'Online', offline: 'Offline', partial: 'Partial', checking: 'Checking…', starting: 'Starting…' }[name] || name;
       badge.innerHTML = '<span class="blip"></span>' + label;
     }
     updateSummary();
   }
 
   function updateSummary() {
-    const cards = grid.querySelectorAll('.card');
-    let on = 0, off = 0, pend = 0;
+    const cards = getAllCards();
+    // A partial service (e.g. Glenn backend up, frontend down) is degraded, not
+    // healthy: it is never counted as online.
+    let on = 0, off = 0, part = 0, pend = 0;
     cards.forEach(c => {
       const s = c.dataset.status || '';
       if (s === 'online') on++;
       else if (s === 'offline') off++;
+      else if (s === 'partial') part++;
       else pend++;
     });
     const total = cards.length;
@@ -1318,11 +1377,14 @@
     if (statusBanner && statusBannerText) {
       statusBanner.classList.remove('status-banner--ok', 'status-banner--warn', 'status-banner--idle');
       if (statusBannerDetail) {
-        statusBannerDetail.textContent = `${total} sites · ${on} online · ${off} offline · ${pend} pending`;
+        const partTxt = part > 0 ? ` · ${part} partial` : '';
+        statusBannerDetail.textContent = `${total} sites · ${on} online · ${off} offline${partTxt} · ${pend} pending`;
       }
-      if (off > 0) {
+      if (off > 0 || part > 0) {
         statusBanner.classList.add('status-banner--warn');
-        statusBannerText.textContent = off === 1 ? '1 website down' : `${off} websites down`;
+        const bad = off + part;
+        const suffix = part > 0 && off === 0 ? ' degraded' : ' down';
+        statusBannerText.textContent = bad === 1 ? `1 website${suffix}` : `${bad} websites${suffix}`;
       } else if (pend > 0) {
         statusBanner.classList.add('status-banner--idle');
         statusBannerText.textContent = pend === 1 ? '1 service pending check' : `${pend} services pending check`;
@@ -1345,7 +1407,9 @@
     try {
       const resp = await fetchWithTimeout('/check_site/' + encodeURIComponent(sk));
       const data = await resp.json();
-      applyStatus(sk, data.status === 'Online' ? 'online' : 'offline');
+      applyStatus(sk, (data.status || '').toLowerCase() === 'online' ? 'online'
+                    : (data.status || '').toLowerCase() === 'partial' ? 'partial'
+                    : 'offline');
       setChecked(sk);
       st.lastPoll = new Date();
     } catch (err) {
@@ -1498,7 +1562,7 @@
   async function computeMetrics(metric, forceRefresh = false) {
     if (metricsComputing) return;
     metricsComputing = true;
-    const cards = Array.from(grid.querySelectorAll('.card'));
+    const cards = getAllCards();
     const ids   = cards.map(c => c.dataset.siteKey).filter(Boolean);
     if (!ids.length) { metricsComputing = false; return; }
 
@@ -1724,7 +1788,7 @@
   window.killService = killService; window.startService = startService; window.rebootService = rebootService;
 
   // ── Event delegation ──
-  grid.addEventListener('click', ev => {
+  dashboardRoot.addEventListener('click', ev => {
     const card = ev.target.closest('.card');
     if (!card) return;
     const btn  = ev.target.closest('[data-action]');
@@ -1757,7 +1821,7 @@
     if (m) { m.classList.remove('open'); m.querySelector('.more-btn')?.setAttribute('aria-expanded','false'); }
   }
 
-  grid.addEventListener('mouseover', ev => {
+  dashboardRoot.addEventListener('mouseover', ev => {
     const card = ev.target.closest('.card');
     if (card) updatePIDs(card.dataset.siteKey);
   });
@@ -1787,8 +1851,8 @@
   sortSelect.addEventListener('change', applyFilterAndSort);
 
   function applyFilterAndSort() {
-    const q     = currentQuery;
-    const cards = Array.from(grid.querySelectorAll('.card'));
+    const q = currentQuery;
+    const cards = getAllCards();
     let visible = 0;
     cards.forEach(c => {
       const name = (c.dataset.name || '').toLowerCase();
@@ -1809,26 +1873,12 @@
       if (s === 'online') return 3;
       return 2;
     };
-    cards.sort((a, b) => {
-      switch (mode) {
-        case 'name-asc':  return (a.dataset.name||'').localeCompare(b.dataset.name||'', undefined, { sensitivity:'base' });
-        case 'name-desc': return (b.dataset.name||'').localeCompare(a.dataset.name||'', undefined, { sensitivity:'base' });
-        case 'category-asc':
-          return (a.dataset.category||'').localeCompare(b.dataset.category||'', undefined, { sensitivity:'base' })
-            || (a.dataset.name||'').localeCompare(b.dataset.name||'', undefined, { sensitivity:'base' });
-        case 'category-desc':
-          return (b.dataset.category||'').localeCompare(a.dataset.category||'', undefined, { sensitivity:'base' })
-            || (a.dataset.name||'').localeCompare(b.dataset.name||'', undefined, { sensitivity:'base' });
-        case 'status':
-          return statusRank(a.dataset.status) - statusRank(b.dataset.status)
-            || (a.dataset.name||'').localeCompare(b.dataset.name||'', undefined, { sensitivity:'base' });
-        case 'files': return (Number(b.dataset.files)||-1) - (Number(a.dataset.files)||-1);
-        case 'loc':   return (Number(b.dataset.loc)||-1)   - (Number(a.dataset.loc)||-1);
-        default: return 0;
-      }
-    }).forEach(c => grid.appendChild(c));
+    dashboardGrids.forEach(gridEl => {
+      const groupCards = Array.from(gridEl.querySelectorAll('.card'));
+      sortCardsInGrid(gridEl, groupCards, mode, statusRank);
+    });
     emptyState.hidden = visible > 0;
-    if (!emptyState.hidden) grid.appendChild(emptyState);
+    if (!emptyState.hidden && dashboardRoot) dashboardRoot.appendChild(emptyState);
     updateSummary();
   }
 
