@@ -724,6 +724,11 @@
     }
     .card.is-online  .status-badge { color: var(--green-2);  border-color: var(--green-ring); background: var(--green-bg); }
     .card.is-offline .status-badge { color: var(--red-2);    border-color: var(--red-ring);   background: var(--red-bg); }
+    /* Partial: a multi-process service with only some of its ports listening
+       (e.g. Glenn backend alive on 8091, Vite frontend dead on 5173). Amber, so
+       it reads as degraded rather than either healthy or fully down. */
+    .card.is-partial .status-badge { color: #b45309; border-color: rgba(217,119,6,.45); background: rgba(245,158,11,.12); }
+    .card.is-partial { border-color: rgba(217,119,6,.45); }
     .card.is-starting .status-badge{ color: var(--amber-2);  border-color: var(--amber-ring); background: var(--amber-bg); }
 
     .since-txt {
@@ -1337,14 +1342,15 @@
   function applyStatus(sk, name) {
     const card = $card(sk);
     if (!card) return;
-    card.classList.remove('is-online', 'is-offline', 'is-starting');
+    card.classList.remove('is-online', 'is-offline', 'is-partial', 'is-starting');
     if (name === 'online')   card.classList.add('is-online');
     if (name === 'offline')  card.classList.add('is-offline');
+    if (name === 'partial')  card.classList.add('is-partial');
     if (name === 'starting') card.classList.add('is-starting');
     card.dataset.status = name;
     const badge = $field(sk, 'status');
     if (badge) {
-      const label = { online: 'Online', offline: 'Offline', checking: 'Checking…', starting: 'Starting…' }[name] || name;
+      const label = { online: 'Online', offline: 'Offline', partial: 'Partial', checking: 'Checking…', starting: 'Starting…' }[name] || name;
       badge.innerHTML = '<span class="blip"></span>' + label;
     }
     updateSummary();
@@ -1352,11 +1358,14 @@
 
   function updateSummary() {
     const cards = getAllCards();
-    let on = 0, off = 0, pend = 0;
+    // A partial service (e.g. Glenn backend up, frontend down) is degraded, not
+    // healthy: it is never counted as online.
+    let on = 0, off = 0, part = 0, pend = 0;
     cards.forEach(c => {
       const s = c.dataset.status || '';
       if (s === 'online') on++;
       else if (s === 'offline') off++;
+      else if (s === 'partial') part++;
       else pend++;
     });
     const total = cards.length;
@@ -1368,11 +1377,14 @@
     if (statusBanner && statusBannerText) {
       statusBanner.classList.remove('status-banner--ok', 'status-banner--warn', 'status-banner--idle');
       if (statusBannerDetail) {
-        statusBannerDetail.textContent = `${total} sites · ${on} online · ${off} offline · ${pend} pending`;
+        const partTxt = part > 0 ? ` · ${part} partial` : '';
+        statusBannerDetail.textContent = `${total} sites · ${on} online · ${off} offline${partTxt} · ${pend} pending`;
       }
-      if (off > 0) {
+      if (off > 0 || part > 0) {
         statusBanner.classList.add('status-banner--warn');
-        statusBannerText.textContent = off === 1 ? '1 website down' : `${off} websites down`;
+        const bad = off + part;
+        const suffix = part > 0 && off === 0 ? ' degraded' : ' down';
+        statusBannerText.textContent = bad === 1 ? `1 website${suffix}` : `${bad} websites${suffix}`;
       } else if (pend > 0) {
         statusBanner.classList.add('status-banner--idle');
         statusBannerText.textContent = pend === 1 ? '1 service pending check' : `${pend} services pending check`;
@@ -1395,7 +1407,9 @@
     try {
       const resp = await fetchWithTimeout('/check_site/' + encodeURIComponent(sk));
       const data = await resp.json();
-      applyStatus(sk, data.status === 'Online' ? 'online' : 'offline');
+      applyStatus(sk, (data.status || '').toLowerCase() === 'online' ? 'online'
+                    : (data.status || '').toLowerCase() === 'partial' ? 'partial'
+                    : 'offline');
       setChecked(sk);
       st.lastPoll = new Date();
     } catch (err) {

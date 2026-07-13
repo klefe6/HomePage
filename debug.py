@@ -148,6 +148,25 @@ def _wait_for_local_port(port: Optional[int], max_wait: float, interval: float =
     return False
 
 
+def _wait_for_local_ports(ports: List[int], max_wait: float, interval: float = 0.5) -> bool:
+    """
+    Poll until EVERY port in *ports* is listening (or timeout).
+
+    Glenn's Vite frontend routinely binds well after its backend, so waiting on
+    the primary port alone would declare the stack ready while it was still half up.
+    """
+    if not ports:
+        return False
+    deadline = time.time() + max_wait
+    remaining = list(ports)
+    while time.time() < deadline:
+        remaining = [p for p in remaining if not _port_is_listening(p)]
+        if not remaining:
+            return True
+        time.sleep(interval)
+    return False
+
+
 def _is_port_available(host: str, port: int) -> bool:
     """Fallback function to check if a port is available."""
     try:
@@ -275,7 +294,9 @@ SERVICE_FOLDERS = {
     "BTC Macro Classes": BASE_DIR + r"\BTCClasses",
     "SR3 CVOL Monitor": BASE_DIR + r"\sr3_claude",
     "SR3 Dashboard": BASE_DIR + r"\CME-CVOL-IV-Rank-Monitor",
-    "Glenn Uploader": BASE_DIR + r"\Tearsheet Generator\.worktrees\uploader-frontend-v1\uploader",
+    # Canonical checkout, NOT a scratch worktree: startup must never depend on
+    # .worktrees/, which is transient developer state that can vanish at any time.
+    "Glenn Uploader": BASE_DIR + r"\Tearsheet Generator\uploader",
 }
 
 # Explicit docker-compose.yml paths (absolute) for Docker dashboard services (none currently)
@@ -310,6 +331,9 @@ SERVICE_BAT_FILES = {
     "BTC Macro Classes": BASE_DIR + r"\BTCClasses\start_btc_classes.bat",
     "SR3 CVOL Monitor": BASE_DIR + r"\sr3_claude\start_sr3_claude.bat",
     "SR3 Dashboard": BASE_DIR + r"\CME-CVOL-IV-Rank-Monitor\start_sr3_dashboard.bat",
+    # Glenn had a card but no launcher, so its Start/Reboot buttons 404'd and the
+    # startup system had no way to bring it up. This is the missing wiring.
+    "Glenn Uploader": BASE_DIR + r"\Tearsheet Generator\reboot_glenn_uploader.bat",
 }
 
 # Map service names to their ports for killing processes
@@ -362,6 +386,125 @@ for _alias, _source in _SERVICE_CONTROL_ALIASES.items():
         SERVICE_BAT_FILES[_alias] = SERVICE_BAT_FILES[_source]
     if _source in SERVICE_PORTS:
         SERVICE_PORTS[_alias] = SERVICE_PORTS[_source]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Startup contract (source of truth: Manager/service_config.py)
+# ─────────────────────────────────────────────────────────────────────────────
+# Ports and launcher paths are DECLARED in Manager/service_config.py and exported
+# to Manager/startup_contract.json by Manager/generate_startup_contract.py.
+#
+# Reading that contract here is what stops the dashboard and the startup system
+# drifting apart: Glenn Uploader was a card on this dashboard for weeks while
+# being absent from startup entirely, because the two sides kept separate lists.
+#
+# It is a static data file. Loading it never launches anything and never requires
+# the Manager launcher to be running; if it is missing or unreadable we fall back
+# to the literals below and log a warning. tests/test_startup_contract.py fails if
+# the fallbacks and the contract ever disagree.
+STARTUP_CONTRACT_PATH = Path(
+    os.getenv(
+        "MANAGER_STARTUP_CONTRACT",
+        str(_projects_root / "Manager" / "startup_contract.json"),
+    )
+)
+
+# Services whose health depends on MORE THAN ONE port. Anything absent from here
+# is a single-port service and keeps its existing binary Online/Offline behaviour.
+SERVICE_HEALTH_PORTS: Dict[str, List[int]] = {
+    "Glenn Uploader": [8091, 5173],  # FastAPI backend + Vite frontend
+}
+
+# Health states. "Partial" is the new one: a multi-process service with some, but
+# not all, of its ports listening. It must never be reported as Online.
+HEALTH_ONLINE = "Online"
+HEALTH_PARTIAL = "Partial"
+HEALTH_OFFLINE = "Offline"
+
+
+def _load_startup_contract(path: Path = STARTUP_CONTRACT_PATH) -> Dict[str, Any]:
+    """Read the Manager startup contract. Never raises - the dashboard must boot."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError) as exc:
+        logging.warning(
+            f"Startup contract unavailable ({path}): {exc}. "
+            f"Falling back to dashboard-local port definitions."
+        )
+        return {}
+
+
+def _apply_startup_contract(contract: Dict[str, Any]) -> None:
+    """Adopt multi-port health definitions declared by the Manager."""
+    for name, entry in (contract.get("services") or {}).items():
+        ports = [int(p) for p in (entry.get("health_ports") or [])]
+        if len(ports) > 1:
+            SERVICE_HEALTH_PORTS[name] = ports
+
+
+STARTUP_CONTRACT: Dict[str, Any] = _load_startup_contract()
+_apply_startup_contract(STARTUP_CONTRACT)
+
+
+def _port_is_listening(port: int) -> bool:
+    """Single place to probe a local port, with or without the shared utils."""
+    if UTILS_AVAILABLE:
+        return bool(is_port_listening("127.0.0.1", port, timeout=1.0))
+    return not _is_port_available("127.0.0.1", port)
+
+
+def classify_port_health(port_status: Dict[int, bool]) -> str:
+    """
+    Map {port: is_listening} onto Online / Partial / Offline.
+
+    Mirrors service_config.classify_port_health in the Manager; the two are kept
+    in step by tests/test_startup_contract.py.
+    """
+    states = list(port_status.values())
+    if not states:
+        return HEALTH_OFFLINE
+    if all(states):
+        return HEALTH_ONLINE
+    if any(states):
+        return HEALTH_PARTIAL
+    return HEALTH_OFFLINE
+
+
+def service_health_ports(service_name: str) -> List[int]:
+    """Every port that must be listening for *service_name* to be fully healthy."""
+    ports = SERVICE_HEALTH_PORTS.get(service_name)
+    if ports:
+        return list(ports)
+    port = SERVICE_PORTS.get(service_name)
+    return [port] if port else []
+
+
+def check_multi_port_health(service_name: str) -> Tuple[str, str]:
+    """
+    Health for a service made of several processes (Glenn = backend + frontend).
+
+    Probes every required port and reports Online / Partial / Offline. This is a
+    read-only probe: it never kills the surviving half of a partial stack.
+    """
+    ports = service_health_ports(service_name)
+    status = {port: _port_is_listening(port) for port in ports}
+    state = classify_port_health(status)
+
+    up = [str(p) for p, ok in status.items() if ok]
+    down = [str(p) for p, ok in status.items() if not ok]
+
+    if state == HEALTH_ONLINE:
+        reason = f"ports {', '.join(up)} listening"
+    elif state == HEALTH_PARTIAL:
+        reason = f"PARTIAL - up: {', '.join(up)} / DOWN: {', '.join(down)}"
+    else:
+        reason = f"ports {', '.join(down)} not listening"
+    return state, reason
+
+
+def is_multi_port_service(service_name: str) -> bool:
+    return len(service_health_ports(service_name)) > 1
 
 
 def _service_control_name(site_name: str) -> str:
@@ -496,7 +639,7 @@ _PRIMARY_TEARSHEET_SITES: List[Dict[str, Any]] = [
         "name": "Glenn Uploader",
         "url": "https://uploader.hcresearch.ltd",
         "localhost_url": "http://127.0.0.1:5173/",
-        "description": "Glenn Daily Uploader (Vite UI; API at http://127.0.0.1:8090/api)",
+        "description": "Glenn Daily Uploader (Vite UI on 5173; FastAPI backend on 8091 - both required)",
         "category": DASHBOARD_GROUP_TEARSHEETS,
         "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
     },
@@ -531,6 +674,41 @@ _OTHER_SITES: List[Dict[str, Any]] = [
 sites = _PRIMARY_TEARSHEET_SITES + sorted(_OTHER_SITES, key=lambda s: s["name"])
 _ensure_site_keys(sites)
 site_by_key: Dict[str, Dict[str, Any]] = {s["site_key"]: s for s in sites}
+
+
+# Cards that intentionally have NO startup launcher. Empty today. Anything else
+# missing a launcher is a bug of the exact kind this work exists to fix: a website
+# visible on the dashboard that nothing in the startup system will ever start.
+CARDS_WITHOUT_STARTUP: set = set()
+
+
+def validate_card_startup_coverage(
+    cards: Optional[List[Dict[str, Any]]] = None,
+) -> List[str]:
+    """
+    Every dashboard card must resolve to a startup decision.
+
+    A card either maps to a launcher (directly or through the route-level alias
+    table) or is explicitly listed in CARDS_WITHOUT_STARTUP. Anything else is
+    reported here, so a new card cannot silently ship with no way to start it.
+    """
+    errors: List[str] = []
+    for site in (sites if cards is None else cards):
+        name = site.get("name")
+        if not name or name in CARDS_WITHOUT_STARTUP:
+            continue
+        service_name = _service_control_name(name)
+        if not SERVICE_BAT_FILES.get(service_name):
+            errors.append(
+                f"{name}: no startup launcher configured (resolves to service "
+                f"'{service_name}'). Add it to Manager/service_config.py, or list it "
+                f"in CARDS_WITHOUT_STARTUP if it is deliberately manual."
+            )
+    return errors
+
+
+for _coverage_error in validate_card_startup_coverage():
+    logging.warning(f"[STARTUP COVERAGE] {_coverage_error}")
 
 
 def _assert_primary_tearsheet_site_keys() -> None:
@@ -1203,8 +1381,16 @@ def check_site(site_key: str):
     if not site:
         return jsonify({'site_key': site_key, 'status': 'Offline', 'reason': 'Unknown site_key'})
     service_name = _service_control_name(site['name'])
-    status_url = site.get('localhost_url') or site['url']
-    status, reason = check_service_health(service_name, status_url)
+
+    # Multi-process services (Glenn = 8091 backend + 5173 frontend) are judged on
+    # every port they own. An HTTP probe of the frontend URL alone reported the
+    # whole card Offline while the backend was still live on 8091.
+    if is_multi_port_service(service_name):
+        status, reason = check_multi_port_health(service_name)
+    else:
+        status_url = site.get('localhost_url') or site['url']
+        status, reason = check_service_health(service_name, status_url)
+
     return jsonify({
         'site_key': site_key,
         'status': status,
@@ -1797,13 +1983,13 @@ def kill_service(site_key: str):
         if not site:
             return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
         service_name = _service_control_name(site['name'])
-        port = SERVICE_PORTS.get(service_name)
-        
-        if not port:
+        ports = service_health_ports(service_name)
+
+        if not ports:
             return jsonify({'success': False, 'error': f'No port configured for {service_name}'}), 400
-        
-        logging.info(f"Kill request for {service_name} on port {port}")
-        
+
+        logging.info(f"Kill request for {service_name} on port(s) {ports}")
+
         killed_pids = []
         kill_method = None
         
@@ -1847,13 +2033,22 @@ def kill_service(site_key: str):
             # Delete PID file
             delete_pid(service_name)
         
-        # STEP 2: Fall back to port-based kill if no PID or PID kill failed
-        if not killed_pids:
-            logging.info(f"  Attempting port-based kill on port {port}")
-            kill_method = "port-based"
-            success, port_killed_pids = kill_process_by_port(port)
-            killed_pids.extend(port_killed_pids)
-        
+        # STEP 2: Sweep EVERY port this service owns.
+        #
+        # Kill must take down the complete stack. The saved PID is the cmd wrapper,
+        # and a tree-kill of it does NOT reach halves that were spawned into their
+        # own detached console via `start` - which is exactly how an orphaned Glenn
+        # backend survived on 8091 after the 5173-only kill reported success.
+        #
+        # Only ports still listening are touched, so this cannot kill anything that
+        # is not part of this service.
+        for svc_port in ports:
+            if _port_is_listening(svc_port):
+                logging.info(f"  Port-based kill on port {svc_port}")
+                kill_method = kill_method or "port-based"
+                _success, port_killed_pids = kill_process_by_port(svc_port)
+                killed_pids.extend(port_killed_pids)
+
         # STEP 3: Check if anything was killed or if service is already offline
         if killed_pids:
             logging.info(f"Successfully killed {service_name} ({kill_method}) - PIDs: {killed_pids}")
@@ -1900,20 +2095,32 @@ def start_service(site_key: str):
     if not os.path.exists(bat_file):
         return jsonify({'success': False, 'error': f'.bat file not found: {bat_file}'}), 404
     
-    # Check if port is already in use
-    if port:
-        port_in_use = is_port_listening("127.0.0.1", port) if UTILS_AVAILABLE else (not _is_port_available("127.0.0.1", port))
-    else:
-        port_in_use = False
-    
-    if port_in_use:
-        pids = get_pid_by_port(port) if UTILS_AVAILABLE else []
-        logging.warning(f"Port {port} already in use by PIDs: {pids}")
+    # Only refuse to start a service that is ALREADY FULLY UP.
+    #
+    # A half-up service (Glenn backend alive on 8091, frontend dead) must remain
+    # startable: reboot_glenn_uploader.bat taskkills both 5173 and 8091 before it
+    # relaunches, so it resets the stack rather than colliding with the survivor.
+    # For single-port services this is identical to the old "port in use" check.
+    svc_ports = service_health_ports(service_name)
+    port_status = {p: _port_is_listening(p) for p in svc_ports}
+    current_state = classify_port_health(port_status) if svc_ports else HEALTH_OFFLINE
+
+    if current_state == HEALTH_ONLINE:
+        pids = get_pid_by_port(port) if (UTILS_AVAILABLE and port) else []
+        listed = ", ".join(str(p) for p in svc_ports)
+        logging.warning(f"{service_name} already fully up on port(s) {listed}; PIDs: {pids}")
         return jsonify({
             'success': False,
-            'error': f'{service_name} port {port} is already in use. Kill the service first.',
+            'error': f'{service_name} port(s) {listed} already in use. Kill the service first.',
             'pids': pids
         }), 409
+
+    if current_state == HEALTH_PARTIAL:
+        up = ", ".join(str(p) for p, ok in port_status.items() if ok)
+        logging.warning(
+            f"{service_name} is PARTIAL (still listening on {up}); its launcher will "
+            f"reset the whole stack."
+        )
     
     try:
         logging.info(f"Start request for {service_name} using {bat_file}")
@@ -1933,11 +2140,15 @@ def start_service(site_key: str):
                 # Wait for service to start and verify health
                 logging.info(f"Waiting {wait_time}s for {service_name} to start...")
                 time.sleep(wait_time)
-                
-                # Verify service is actually running
-                status_url = site.get('localhost_url') or site['url']
-                status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
-                
+
+                # Verify service is actually running. For a multi-process service
+                # this reports Partial when only one half came up - never Online.
+                if is_multi_port_service(service_name):
+                    status, reason = check_multi_port_health(service_name)
+                else:
+                    status_url = site.get('localhost_url') or site['url']
+                    status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
+
                 return jsonify({
                     'success': True,
                     'message': f'Started {service_name}',
@@ -1961,12 +2172,15 @@ def start_service(site_key: str):
             process = subprocess.Popen(cmd, shell=True)
             
             logging.info(f"Started {service_name} using {bat_file}")
-            
+
             # Wait and verify for fallback too
             time.sleep(wait_time)
-            status_url = site.get('localhost_url') or site['url']
-            status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
-            
+            if is_multi_port_service(service_name):
+                status, reason = check_multi_port_health(service_name)
+            else:
+                status_url = site.get('localhost_url') or site['url']
+                status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
+
             return jsonify({
                 'success': True,
                 'message': f'Started {service_name}',
@@ -2130,10 +2344,16 @@ def _reboot_service_internal(site_key: str, *, quick: bool = False) -> Tuple[Dic
 
             delete_pid(service_name)
 
-        # Fall back to port-based kill if needed
-        if not killed_pids and port:
-            success, port_pids = kill_process_by_port(port)
-            killed_pids.extend(port_pids)
+        # Reboot is an INTENTIONAL whole-stack action, so sweep every port the
+        # service owns rather than just its primary one. Glenn's backend runs in
+        # its own detached console and is not inside the wrapper PID's tree, so a
+        # PID-tree kill alone would leave it alive on 8091 and the relaunch would
+        # then collide with it.
+        for svc_port in service_health_ports(service_name):
+            if _port_is_listening(svc_port):
+                logging.info(f"  Reboot: port-based kill on port {svc_port}")
+                _success, port_pids = kill_process_by_port(svc_port)
+                killed_pids.extend(port_pids)
 
         # For Docker services, also stop containers using absolute path to compose file
         if is_docker_service:
@@ -2187,18 +2407,26 @@ def _reboot_service_internal(site_key: str, *, quick: bool = False) -> Tuple[Dic
                 save_pid(service_name, pid)
 
                 status_url = site.get('localhost_url') or site['url']
-                if quick and port and not is_docker_service:
+                if is_multi_port_service(service_name):
+                    svc_ports = service_health_ports(service_name)
                     logging.info(
-                        f"Waiting up to {wait_time}s for {service_name} on port {port} (poll)..."
+                        f"Waiting up to {wait_time}s for {service_name} on ports {svc_ports}..."
                     )
-                    _wait_for_local_port(port, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
+                    _wait_for_local_ports(svc_ports, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
+                    status, reason = check_multi_port_health(service_name)
                 else:
-                    logging.info(f"Waiting {wait_time}s for {service_name} to start...")
-                    time.sleep(wait_time)
+                    if quick and port and not is_docker_service:
+                        logging.info(
+                            f"Waiting up to {wait_time}s for {service_name} on port {port} (poll)..."
+                        )
+                        _wait_for_local_port(port, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
+                    else:
+                        logging.info(f"Waiting {wait_time}s for {service_name} to start...")
+                        time.sleep(wait_time)
 
-                status, reason = check_service_health(
-                    service_name, status_url, timeout=post_health_timeout, retries=post_health_retries
-                )
+                    status, reason = check_service_health(
+                        service_name, status_url, timeout=post_health_timeout, retries=post_health_retries
+                    )
 
                 logging.info(f"Rebooted {service_name} - Killed PIDs: {killed_pids}, New PID: {pid}, Status: {status}")
                 return {
@@ -2224,13 +2452,19 @@ def _reboot_service_internal(site_key: str, *, quick: bool = False) -> Tuple[Dic
             subprocess.Popen(cmd, shell=True)
 
             status_url = site.get('localhost_url') or site['url']
-            if quick and port and not is_docker_service:
-                _wait_for_local_port(port, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
+            if is_multi_port_service(service_name):
+                _wait_for_local_ports(
+                    service_health_ports(service_name), wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC
+                )
+                status, reason = check_multi_port_health(service_name)
             else:
-                time.sleep(wait_time)
-            status, reason = check_service_health(
-                service_name, status_url, timeout=post_health_timeout, retries=post_health_retries
-            )
+                if quick and port and not is_docker_service:
+                    _wait_for_local_port(port, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
+                else:
+                    time.sleep(wait_time)
+                status, reason = check_service_health(
+                    service_name, status_url, timeout=post_health_timeout, retries=post_health_retries
+                )
 
             logging.info(f"Rebooted {service_name} - Killed PIDs: {killed_pids}, Status: {status}")
             return {
