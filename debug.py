@@ -246,14 +246,63 @@ PIDS_DIR = os.path.join(os.path.dirname(__file__), "pids")
 # Create pids directory if it doesn't exist
 os.makedirs(PIDS_DIR, exist_ok=True)
 
+# Canonical TKP/TCP/AGM runtime (Manager/tearsheet_fleet_runtime.json). Never the dirty root.
+_TEARSHEET_FLEET_RUNTIME_JSON = os.path.join(
+    BASE_DIR, "Manager", "tearsheet_fleet_runtime.json"
+)
+
+
+def _load_tearsheet_fleet_runtime() -> dict:
+    with open(_TEARSHEET_FLEET_RUNTIME_JSON, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _resolve_tearsheet_fleet_runtime_root(cfg: dict) -> str:
+    runtime_root = os.path.normpath(os.path.abspath(cfg["runtime_root"]))
+    dirty_root = os.path.normpath(os.path.abspath(cfg["dirty_root"]))
+    if runtime_root == dirty_root:
+        raise RuntimeError(
+            "Refusing to start the production tearsheet fleet from the dirty "
+            f"Tearsheet Generator checkout: {runtime_root}. "
+            f"Fix {_TEARSHEET_FLEET_RUNTIME_JSON}."
+        )
+    if not os.path.isdir(runtime_root):
+        raise RuntimeError(f"Tearsheet fleet runtime root does not exist: {runtime_root}")
+    if not os.path.isfile(os.path.join(runtime_root, "tkp_ts.py")):
+        raise RuntimeError(
+            f"Tearsheet fleet runtime root looks incomplete (missing tkp_ts.py): {runtime_root}"
+        )
+    return runtime_root
+
+
+_TEARSHEET_FLEET_CFG = _load_tearsheet_fleet_runtime()
+_TEARSHEET_RUNTIME_ROOT = _resolve_tearsheet_fleet_runtime_root(_TEARSHEET_FLEET_CFG)
+_TEARSHEET_CLIENT_LAUNCHERS = _TEARSHEET_FLEET_CFG.get("client_launchers") or {}
+_TEARSHEET_SERVICE_FOLDERS = _TEARSHEET_FLEET_CFG.get("service_folders") or {}
+
+
+def _tearsheet_fleet_bat(service_name: str) -> str:
+    rel = _TEARSHEET_CLIENT_LAUNCHERS.get(service_name)
+    if not rel:
+        raise KeyError(f"No tearsheet fleet launcher for {service_name}")
+    return os.path.join(_TEARSHEET_RUNTIME_ROOT, rel)
+
+
+def _tearsheet_fleet_folder(service_name: str) -> str:
+    suffix = _TEARSHEET_SERVICE_FOLDERS.get(service_name, "")
+    if suffix:
+        return os.path.join(_TEARSHEET_RUNTIME_ROOT, suffix)
+    return _TEARSHEET_RUNTIME_ROOT
+
+
 # Map service names to their folder paths (full path for reference, display will be shortened)
 SERVICE_FOLDERS = {
     "Homepage": BASE_DIR + r"\HomePage",
     "Filtered Articles": BASE_DIR + r"\TWIFO_Sharing",
-    "TKP Tearsheet": BASE_DIR + r"\Tearsheet Generator",
-    "TCP Tearsheet": BASE_DIR + r"\Tearsheet Generator",
+    "TKP Tearsheet": _tearsheet_fleet_folder("TKP Tearsheet"),
+    "TCP Tearsheet": _tearsheet_fleet_folder("TCP Tearsheet"),
     "Y&Q Tearsheet": BASE_DIR + r"\Tearsheet Generator",
-    "AGM Tearsheet": BASE_DIR + r"\Tearsheet Generator\Momentum Pacer",
+    "AGM Tearsheet": _tearsheet_fleet_folder("AGM Tearsheet"),
     "TGM Tearsheet": BASE_DIR + r"\Tearsheet Generator",
     "Compare Tearsheets": BASE_DIR + r"\Tearsheet Generator",
     "Gold Maker": BASE_DIR + r"\Tearsheet Generator",
@@ -275,6 +324,7 @@ SERVICE_FOLDERS = {
     "BTC Macro Classes": BASE_DIR + r"\BTCClasses",
     "SR3 CVOL Monitor": BASE_DIR + r"\sr3_claude",
     "SR3 Dashboard": BASE_DIR + r"\CME-CVOL-IV-Rank-Monitor",
+    "Glenn Uploader": BASE_DIR + r"\Tearsheet Generator\uploader",
 }
 
 # Explicit docker-compose.yml paths (absolute) for Docker dashboard services (none currently)
@@ -284,10 +334,10 @@ DOCKER_COMPOSE_FILES: Dict[str, str] = {}
 SERVICE_BAT_FILES = {
     "Homepage": BASE_DIR + r"\HomePage\reboot_homepage.bat",
     "Filtered Articles": BASE_DIR + r"\TWIFO_Sharing\reboot_twifo.bat",
-    "TKP Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_tkp_ts.bat",
-    "TCP Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_tcp_ts.bat",
+    "TKP Tearsheet": _tearsheet_fleet_bat("TKP Tearsheet"),
+    "TCP Tearsheet": _tearsheet_fleet_bat("TCP Tearsheet"),
     "Y&Q Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_yq_ts.bat",
-    "AGM Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_mp_ts.bat",
+    "AGM Tearsheet": _tearsheet_fleet_bat("AGM Tearsheet"),
     "TGM Tearsheet": BASE_DIR + r"\Tearsheet Generator\reboot_gold_maker.bat",  # Same as Gold Maker
     "Compare Tearsheets": BASE_DIR + r"\Tearsheet Generator\run_tsgen.bat",  # TS Generator
     "Gold Maker": BASE_DIR + r"\Tearsheet Generator\reboot_gold_maker.bat",
@@ -309,6 +359,7 @@ SERVICE_BAT_FILES = {
     "BTC Macro Classes": BASE_DIR + r"\BTCClasses\start_btc_classes.bat",
     "SR3 CVOL Monitor": BASE_DIR + r"\sr3_claude\start_sr3_claude.bat",
     "SR3 Dashboard": BASE_DIR + r"\CME-CVOL-IV-Rank-Monitor\start_sr3_dashboard.bat",
+    "Glenn Uploader": BASE_DIR + r"\Tearsheet Generator\reboot_glenn_uploader.bat",
 }
 
 # Map service names to their ports for killing processes
@@ -340,7 +391,60 @@ SERVICE_PORTS = {
     "BTC Macro Classes": 8802,
     "SR3 CVOL Monitor": 8701,
     "SR3 Dashboard": 8702,
+    "Glenn Uploader": 5173,
 }
+
+# Composite services own more than one port; every port must be managed
+# (kill/start checks) and the service is only usable when all are up.
+# Glenn Uploader = FastAPI backend on 8091 + Vite frontend on 5173.
+SERVICE_PORT_GROUPS: Dict[str, List[int]] = {
+    "Glenn Uploader": [5173, 8091],
+}
+
+# Composite health: every URL must answer for the card to be Online. The Vite
+# dev server answers on 5173 even when the backend is dead, so Glenn Uploader
+# is only "usable" when the backend /health passes too.
+SERVICE_HEALTH_URLS: Dict[str, List[str]] = {
+    "Glenn Uploader": [
+        "http://127.0.0.1:8091/health",
+        "http://127.0.0.1:5173/",
+    ],
+}
+
+
+def _service_ports(service_name: str) -> List[int]:
+    """All ports a service owns (port group if composite, else its single port)."""
+    group = SERVICE_PORT_GROUPS.get(service_name)
+    if group:
+        return list(group)
+    port = SERVICE_PORTS.get(service_name)
+    return [port] if port else []
+
+
+# Route-level tearsheet cards share process control with their parent tearsheet service.
+_SERVICE_CONTROL_ALIASES: Dict[str, str] = {
+    "TKP Client": "TKP Tearsheet",
+    "TKP Admin": "TKP Tearsheet",
+    "TCP Client": "TCP Tearsheet",
+    "TCP Admin": "TCP Tearsheet",
+    "Y&Q Client": "Y&Q Tearsheet",
+    "AGM Client": "AGM Tearsheet",
+    "AGM Admin": "AGM Tearsheet",
+    "AGM Portal": "AGM Tearsheet",
+}
+for _alias, _source in _SERVICE_CONTROL_ALIASES.items():
+    if _source in SERVICE_FOLDERS:
+        SERVICE_FOLDERS[_alias] = SERVICE_FOLDERS[_source]
+    if _source in SERVICE_BAT_FILES:
+        SERVICE_BAT_FILES[_alias] = SERVICE_BAT_FILES[_source]
+    if _source in SERVICE_PORTS:
+        SERVICE_PORTS[_alias] = SERVICE_PORTS[_source]
+
+
+def _service_control_name(site_name: str) -> str:
+    """Resolve display card name to underlying process-control service name."""
+    return _SERVICE_CONTROL_ALIASES.get(site_name, site_name)
+
 
 def _count_project_stats(folder_path: str) -> Tuple[int, int]:
     """
@@ -395,11 +499,90 @@ def _ensure_site_keys(sites_list: List[Dict[str, Any]]) -> None:
         site["site_key"] = key
 
 
-# Services listed in strict alphabetical order by name
-sites = [
+# Dashboard layout groups (two top-level sections in the UI).
+DASHBOARD_GROUP_TEARSHEETS = "Tearsheets"
+DASHBOARD_GROUP_OTHER = "Other Websites"
+
+# Primary tearsheet route cards (shown first under the Tearsheets group).
+_PRIMARY_TEARSHEET_SITES: List[Dict[str, Any]] = [
+    {
+        "name": "TKP Client",
+        "url": "https://tkp-ts.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8301/",
+        "description": "TKP client tearsheet",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "TKP Admin",
+        "url": "https://tkp-admin.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8301/admin",
+        "description": "TKP admin portal",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "TCP Client",
+        "url": "https://tcp-ts.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8302/",
+        "description": "TCP client tearsheet",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "TCP Admin",
+        "url": "https://tcp-admin.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8302/admin",
+        "description": "TCP admin portal",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "AGM Client",
+        "url": "https://agm-ts.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8304/",
+        "description": "AGM client tearsheet",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "AGM Admin",
+        "url": "https://agm-admin.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8304/admin",
+        "description": "AGM admin portal",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "AGM Portal",
+        "url": "https://agm-portal.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8304/admin",
+        "description": "AGM participating-accounts portal (currently lands at /admin)",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "Y&Q Client",
+        "url": "https://yq-ts.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:8303/",
+        "description": "Y&Q client tearsheet",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+    {
+        "name": "Glenn Uploader",
+        "url": "https://uploader.hcresearch.ltd",
+        "localhost_url": "http://127.0.0.1:5173/",
+        "description": "Glenn Daily Uploader (Vite UI; API at http://127.0.0.1:8091/api)",
+        "category": DASHBOARD_GROUP_TEARSHEETS,
+        "dashboard_group": DASHBOARD_GROUP_TEARSHEETS,
+    },
+]
+
+# Remaining services (alphabetical); legacy single-route tearsheet entries removed.
+_OTHER_SITES: List[Dict[str, Any]] = [
     {"name": "AGM Allocation",              "url": "https://agm1.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:8511", "description": "Algominds (AGM) — allocation Excel + email generator (Flask, port 8511)"},
     {"name": "AGM CO",                      "url": "https://agmco.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:8512/health", "description": "Algominds Client Onboarding tracker (port 8512, Basic Auth; health: /health; public: agmco.hcresearch.ltd)"},
-    {"name": "AGM Tearsheet",               "url": "https://agm-ts.hcresearch.ltd/", "localhost_url": "http://127.0.0.1:8304", "description": "AGM (Algominds Financial LLC) tearsheet generator and viewer"},
     {"name": "Agent Control Center",        "url": "https://agents.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8601", "description": "AI agent management and control interface"},
     {"name": "Almanac",                     "url": "https://almanac.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8105", "description": "Trading almanac with historical market patterns"},
     {"name": "BTC Cycle Analysis",          "url": "https://btc.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8801", "description": "BTC cycle sector RS analysis with statistical rigor"},
@@ -409,6 +592,7 @@ sites = [
     {"name": "CTA Outreach Backend",        "url": "https://ctabackend.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8902", "description": "CTA Outreach FastAPI backend service"},
     {"name": "ES Options",                  "url": "https://options.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8081", "description": "ES options data and analysis dashboard"},
     {"name": "Filtered Articles",           "url": "https://articles.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8401", "description": "Article sharing and filtering system"},
+    {"name": "Gold Maker",                  "url": "https://tgm-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8075", "description": "Gold Maker tearsheet tool"},
     {"name": "Homepage",                    "url": "https://home.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8005", "description": "Main homepage dashboard with service links"},
     # {"name": "Price Dashboard",             "url": "https://p.fast-ticker.com", "localhost_url": "http://127.0.0.1:8002", "description": "Real-time price dashboard with market data visualization"},
     {"name": "QuantLab Monitor",            "url": "https://quantlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8103", "description": "QuantLab monitoring dashboard for trading strategies"},
@@ -418,25 +602,33 @@ sites = [
     {"name": "SR3 Dashboard",               "url": "https://sr3-v2.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8702", "description": "SR3 rates volatility dashboard"},
     {"name": "Strategy Optimizer",          "url": "https://optimizer.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8004", "description": "Strategy optimization and backtesting tool"},
     {"name": "TGM Tearsheet",               "url": "https://tgm-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8075", "description": "TGM trading tearsheet generator and viewer"},
-    {"name": "TCP Tearsheet",               "url": "https://tcp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8302", "description": "TCP trading tearsheet generator and viewer"},
-    {"name": "TKP Tearsheet",               "url": "https://tkp-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8301", "description": "TKP trading tearsheet generator and viewer"},
     {"name": "VizLab",                      "url": "https://vizlab.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8110", "description": "3D quantitative data visualization platform"},
-    {"name": "Y&Q Tearsheet",               "url": "https://yq-ts.hcresearch.ltd", "localhost_url": "http://127.0.0.1:8303", "description": "Y&Q trading tearsheet generator and viewer"},
 ]
+
+sites = _PRIMARY_TEARSHEET_SITES + sorted(_OTHER_SITES, key=lambda s: s["name"])
 _ensure_site_keys(sites)
 site_by_key: Dict[str, Dict[str, Any]] = {s["site_key"]: s for s in sites}
 
 
-def _assert_tcp_tkp_in_config_when_enabled() -> None:
-    """Runtime assert: when TCP/TKP are in sites by name, they must appear in site_by_key."""
-    site_names = {s["name"] for s in sites}
-    if "TCP Tearsheet" in site_names and "tcp-tearsheet" not in site_by_key:
-        raise AssertionError("TCP Tearsheet is in sites but site_key 'tcp-tearsheet' missing from site_by_key")
-    if "TKP Tearsheet" in site_names and "tkp-tearsheet" not in site_by_key:
-        raise AssertionError("TKP Tearsheet is in sites but site_key 'tkp-tearsheet' missing from site_by_key")
+def _assert_primary_tearsheet_site_keys() -> None:
+    """Runtime assert: primary route-level tearsheet cards are registered."""
+    expected = (
+        "tkp-client",
+        "tkp-admin",
+        "tcp-client",
+        "tcp-admin",
+        "agm-client",
+        "agm-admin",
+        "agm-portal",
+        "y-q-client",
+        "glenn-uploader",
+    )
+    missing = [k for k in expected if k not in site_by_key]
+    if missing:
+        raise AssertionError(f"Missing primary tearsheet site_key(s): {', '.join(missing)}")
 
 
-_assert_tcp_tkp_in_config_when_enabled()
+_assert_primary_tearsheet_site_keys()
 
 
 # Display-only dashboard categories (sorting / labels only; no effect on ports or health).
@@ -455,6 +647,15 @@ _DASHBOARD_CATEGORY_BY_NAME: Dict[str, str] = {
     "TCP Tearsheet": "Tearsheets",
     "TKP Tearsheet": "Tearsheets",
     "Y&Q Tearsheet": "Tearsheets",
+    "TKP Client": "Tearsheets",
+    "TKP Admin": "Tearsheets",
+    "TCP Client": "Tearsheets",
+    "TCP Admin": "Tearsheets",
+    "AGM Client": "Tearsheets",
+    "AGM Admin": "Tearsheets",
+    "AGM Portal": "Tearsheets",
+    "Y&Q Client": "Tearsheets",
+    "Glenn Uploader": "Tearsheets",
     "Filtered Articles": "Content",
     "AGM Allocation": "AGM",
     "AGM CO": "AGM",
@@ -468,8 +669,11 @@ _DASHBOARD_CATEGORY_BY_NAME: Dict[str, str] = {
 }
 
 
-def _dashboard_display_category(site_name: str) -> str:
-    return _DASHBOARD_CATEGORY_BY_NAME.get(site_name, "Other")
+def _dashboard_display_category(site: Dict[str, Any]) -> str:
+    explicit = site.get("category")
+    if explicit:
+        return str(explicit)
+    return _DASHBOARD_CATEGORY_BY_NAME.get(site.get("name", ""), "Other")
 
 
 def _dashboard_localhost_display_port(localhost_url: str) -> str:
@@ -506,6 +710,26 @@ def check_service_health(service_name: str, url: str, timeout: float = 5.0, retr
     )
     
     return (status, reason)
+
+
+def check_site_health(
+    site: Dict[str, Any], timeout: float = 5.0, retries: int = 3
+) -> Tuple[str, str]:
+    """
+    Health for one dashboard card. Composite services (SERVICE_HEALTH_URLS)
+    must answer on EVERY endpoint to be Online; everything else keeps the
+    single localhost_url check.
+    """
+    service_name = _service_control_name(site['name'])
+    urls = SERVICE_HEALTH_URLS.get(service_name)
+    if not urls:
+        status_url = site.get('localhost_url') or site['url']
+        return check_service_health(service_name, status_url, timeout=timeout, retries=retries)
+    for url in urls:
+        status, reason = check_service_health(service_name, url, timeout=timeout, retries=retries)
+        if status != "Online":
+            return ("Offline", f"{url}: {reason}")
+    return ("Online", f"all {len(urls)} endpoints OK")
 
 
 def check_status_with_backoff(
@@ -1008,17 +1232,19 @@ def index():
     t_page_start = time.perf_counter() if _DIAG_ENABLED else 0
 
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    table_data = []
+    tearsheet_sites: List[Dict[str, Any]] = []
+    other_sites: List[Dict[str, Any]] = []
     for site in sites:
         status_url = site.get('localhost_url') or site['url']
-        full_folder_path = SERVICE_FOLDERS.get(site['name'], '')
+        control_name = _service_control_name(site['name'])
+        full_folder_path = SERVICE_FOLDERS.get(control_name, '')
         folder_display = get_folder_display(full_folder_path)
-        table_data.append({
+        row = {
           'site_key':   site['site_key'],
           'name':      site['name'],
           'url':       site['url'],
           'localhost_url': site.get('localhost_url', ''),
-          'category': _dashboard_display_category(site['name']),
+          'category': _dashboard_display_category(site),
           'display_port': _dashboard_localhost_display_port(site.get('localhost_url', '')),
           'folder_path': full_folder_path,
           'folder_display': folder_display,
@@ -1030,7 +1256,13 @@ def index():
           'metrics_status': 'not_computed',
           'status':    'Checking...',
           'since':     now
-        })
+        }
+        if site.get('dashboard_group') == DASHBOARD_GROUP_TEARSHEETS:
+            tearsheet_sites.append(row)
+        else:
+            other_sites.append(row)
+
+    table_data = tearsheet_sites + other_sites
 
     if _DIAG_ENABLED:
         elapsed = time.perf_counter() - t_page_start
@@ -1044,7 +1276,9 @@ def index():
 
     return render_template(
       'index.html',
-      sites=table_data,
+      tearsheet_sites=tearsheet_sites,
+      other_sites=other_sites,
+      sites_total=len(table_data),
       sites_config=sites_config_json,
       is_metrics_admin=bool(session.get("metrics_admin")),
     )
@@ -1065,9 +1299,7 @@ def check_site(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'site_key': site_key, 'status': 'Offline', 'reason': 'Unknown site_key'})
-    service_name = site['name']
-    status_url = site.get('localhost_url') or site['url']
-    status, reason = check_service_health(service_name, status_url)
+    status, reason = check_site_health(site)
     return jsonify({
         'site_key': site_key,
         'status': status,
@@ -1084,7 +1316,7 @@ def get_project_metrics(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    folder_path = SERVICE_FOLDERS.get(site['name'], '')
+    folder_path = SERVICE_FOLDERS.get(_service_control_name(site['name']), '')
     if not folder_path:
         return jsonify({
             'success': True,
@@ -1181,7 +1413,7 @@ def _run_metrics_job(job_id: str) -> None:
     ids_to_compute: List[str] = []
     for sid in valid_ids:
         site = site_by_key[sid]
-        folder_path = SERVICE_FOLDERS.get(site["name"], "")
+        folder_path = SERVICE_FOLDERS.get(_service_control_name(site["name"]), "")
         if not folder_path:
             with _metrics_jobs_lock:
                 j = _metrics_jobs.get(job_id)
@@ -1213,7 +1445,7 @@ def _run_metrics_job(job_id: str) -> None:
     done = total - len(ids_to_compute)
     for i, sid in enumerate(ids_to_compute):
         site = site_by_key[sid]
-        folder_path = SERVICE_FOLDERS.get(site["name"], "")
+        folder_path = SERVICE_FOLDERS.get(_service_control_name(site["name"]), "")
         val = 0
         status_str = "computed_now"
         if folder_path and scan_directory:
@@ -1443,7 +1675,7 @@ def compute_metrics_batch():
         breakdown_by_id: Dict[str, Dict[str, Any]] = {} if include_breakdown else {}
         for sid in valid_ids:
             site = site_by_key[sid]
-            folder_path = SERVICE_FOLDERS.get(site['name'], '')
+            folder_path = SERVICE_FOLDERS.get(_service_control_name(site['name']), '')
             if not folder_path:
                 results[str(sid)] = 0
                 cache_status_by_id[str(sid)] = 'computed_now'
@@ -1479,7 +1711,7 @@ def compute_metrics_batch():
 
         for sid in ids_to_compute:
             site = site_by_key[sid]
-            folder_path = SERVICE_FOLDERS.get(site['name'], '')
+            folder_path = SERVICE_FOLDERS.get(_service_control_name(site['name']), '')
             result = scan_directory(
                 folder_path,
                 max_file_bytes=cfg["max_file_bytes"],
@@ -1532,15 +1764,19 @@ def debug_health(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'error': 'Invalid site_key'}), 400
-    service_name = site['name']
+    display_name = site['name']
+    service_name = _service_control_name(display_name)
     status_url = site.get('localhost_url') or site['url']
     
     result = {
-        'service_name': service_name,
+        'service_name': display_name,
+        'control_service': service_name,
         'status_url': status_url,
         'service_folder': SERVICE_FOLDERS.get(service_name, 'NOT FOUND'),
         'bat_file': SERVICE_BAT_FILES.get(service_name, 'NOT FOUND'),
         'port': SERVICE_PORTS.get(service_name, 'NOT FOUND'),
+        'ports': _service_ports(service_name),
+        'health_urls': SERVICE_HEALTH_URLS.get(service_name, []),
         'compose_file': DOCKER_COMPOSE_FILES.get(service_name, 'N/A'),
         'is_docker_service': service_name in DOCKER_COMPOSE_FILES,
     }
@@ -1551,8 +1787,8 @@ def debug_health(site_key: str):
     if result['compose_file'] != 'N/A':
         result['compose_exists'] = os.path.exists(result['compose_file'])
     
-    # Run health check
-    status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
+    # Run health check (composite-aware: all endpoints must answer)
+    status, reason = check_site_health(site, timeout=10, retries=3)
     result['health_status'] = status
     result['health_reason'] = reason
     
@@ -1647,75 +1883,109 @@ def kill_process_by_port(port: int) -> Tuple[bool, List[int]]:
             return False, []
 
 
+def _pid_belongs_to_service(pid: int, service_name: str) -> bool:
+    """
+    True only when the process command line references this service's bat file
+    or folder. Guards against STALE PID files: a recycled PID must never get an
+    unrelated process killed (observed 2026-07-14: a stale pidfile pointed at a
+    random cmd.exe and "Kill" terminated it while the real service survived).
+    """
+    try:
+        result = subprocess.run(
+            [
+                "powershell", "-NoProfile", "-Command",
+                f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        cmdline = (result.stdout or "").strip().lower()
+    except Exception as e:
+        logging.warning(f"Could not read command line for PID {pid}: {e}")
+        return False
+    if not cmdline:
+        return False
+    hints = []
+    bat = SERVICE_BAT_FILES.get(service_name)
+    if bat:
+        hints.append(os.path.basename(bat).lower())
+    folder = SERVICE_FOLDERS.get(service_name)
+    if folder:
+        hints.append(folder.lower())
+    return any(h in cmdline for h in hints)
+
+
+def _kill_service_processes(service_name: str, ports: List[int]) -> Tuple[List[int], Optional[str]]:
+    """
+    Shared kill logic (Kill button + reboot): the PORT LISTENERS are the
+    authoritative processes, so they are killed first (every owned port —
+    composite services own several). The saved wrapper PID is cleaned up
+    afterwards, and only if its command line proves it belongs to this service.
+    Returns (killed_pids, kill_method).
+    """
+    killed_pids: List[int] = []
+    kill_method: Optional[str] = None
+
+    for p in ports:
+        logging.info(f"  Port-based kill on port {p}")
+        kill_method = "port-based"
+        _success, port_killed_pids = kill_process_by_port(p)
+        killed_pids.extend(pid for pid in port_killed_pids if pid not in killed_pids)
+
+    saved_pid = load_pid(service_name)
+    if saved_pid:
+        if saved_pid in killed_pids:
+            pass  # already gone via its port
+        elif _pid_belongs_to_service(saved_pid, service_name):
+            logging.info(f"  Killing saved wrapper PID {saved_pid} (validated)")
+            kill_method = kill_method or "PID-based"
+            try:
+                if UTILS_AVAILABLE:
+                    from service_launcher_utils import kill_process_tree
+                    if kill_process_tree(saved_pid):
+                        killed_pids.append(saved_pid)
+                else:
+                    subprocess.run(
+                        f'taskkill /F /T /PID {saved_pid}',
+                        capture_output=True,
+                        shell=True,
+                        timeout=5,
+                    )
+                    killed_pids.append(saved_pid)
+            except Exception as e:
+                logging.warning(f"Error killing PID {saved_pid}: {e}")
+        else:
+            logging.info(
+                f"  Saved PID {saved_pid} is stale or belongs to another process; "
+                f"deleting pidfile without killing"
+            )
+        delete_pid(service_name)
+
+    return killed_pids, kill_method
+
+
 @app.route('/kill_service/<path:site_key>', methods=['POST'])
 def kill_service(site_key: str):
     """
     Kill a service by its site_key.
-    Uses PID-first approach, then port-based fallback.
+    Port-listener kill first (authoritative), then validated saved-PID cleanup.
     """
     try:
         site = site_by_key.get(site_key)
         if not site:
             return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-        service_name = site['name']
-        port = SERVICE_PORTS.get(service_name)
-        
-        if not port:
+        service_name = _service_control_name(site['name'])
+        ports = _service_ports(service_name)
+
+        if not ports:
             return jsonify({'success': False, 'error': f'No port configured for {service_name}'}), 400
-        
-        logging.info(f"Kill request for {service_name} on port {port}")
-        
-        killed_pids = []
-        kill_method = None
-        
-        # STEP 1: Try PID-based kill first (most reliable)
-        saved_pid = load_pid(service_name)
-        if saved_pid:
-            logging.info(f"  Found saved PID: {saved_pid}")
-            kill_method = "PID-based"
-            
-            # Check if process is still running
-            try:
-                result = subprocess.run(
-                    f'tasklist /FI "PID eq {saved_pid}" /NH',
-                    capture_output=True,
-                    text=True,
-                    shell=True,
-                    timeout=5
-                )
-                
-                if str(saved_pid) in result.stdout:
-                    # Process exists, kill it
-                    if UTILS_AVAILABLE:
-                        from service_launcher_utils import kill_process_tree
-                        if kill_process_tree(saved_pid):
-                            killed_pids.append(saved_pid)
-                            logging.info(f"Killed process tree for PID {saved_pid}")
-                    else:
-                        subprocess.run(
-                            f'taskkill /F /T /PID {saved_pid}',
-                            capture_output=True,
-                            shell=True,
-                            timeout=5
-                        )
-                        killed_pids.append(saved_pid)
-                        logging.info(f"Killed PID {saved_pid}")
-                else:
-                    logging.info(f"  PID {saved_pid} no longer running")
-            except Exception as e:
-                logging.warning(f"Error killing PID {saved_pid}: {e}")
-            
-            # Delete PID file
-            delete_pid(service_name)
-        
-        # STEP 2: Fall back to port-based kill if no PID or PID kill failed
-        if not killed_pids:
-            logging.info(f"  Attempting port-based kill on port {port}")
-            kill_method = "port-based"
-            success, port_killed_pids = kill_process_by_port(port)
-            killed_pids.extend(port_killed_pids)
-        
-        # STEP 3: Check if anything was killed or if service is already offline
+
+        logging.info(f"Kill request for {service_name} on port(s) {ports}")
+
+        killed_pids, kill_method = _kill_service_processes(service_name, ports)
+
+        # Check if anything was killed or if service is already offline
         if killed_pids:
             logging.info(f"Successfully killed {service_name} ({kill_method}) - PIDs: {killed_pids}")
             return jsonify({
@@ -1751,7 +2021,7 @@ def start_service(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    service_name = site['name']
+    service_name = _service_control_name(site['name'])
     bat_file = SERVICE_BAT_FILES.get(service_name)
     port = SERVICE_PORTS.get(service_name)
     
@@ -1761,20 +2031,33 @@ def start_service(site_key: str):
     if not os.path.exists(bat_file):
         return jsonify({'success': False, 'error': f'.bat file not found: {bat_file}'}), 404
     
-    # Check if port is already in use
-    if port:
-        port_in_use = is_port_listening("127.0.0.1", port) if UTILS_AVAILABLE else (not _is_port_available("127.0.0.1", port))
-    else:
-        port_in_use = False
-    
-    if port_in_use:
-        pids = get_pid_by_port(port) if UTILS_AVAILABLE else []
-        logging.warning(f"Port {port} already in use by PIDs: {pids}")
+    # Check if port(s) are already in use. For a composite service, only a
+    # FULLY-running stack blocks the start (409); a partial stack (e.g. Vite up,
+    # backend dead) is allowed through — its reboot bat reconciles by killing
+    # its own ports before relaunching both components.
+    ports = _service_ports(service_name)
+
+    def _listening(p: int) -> bool:
+        return is_port_listening("127.0.0.1", p) if UTILS_AVAILABLE else (not _is_port_available("127.0.0.1", p))
+
+    ports_in_use = [p for p in ports if _listening(p)]
+
+    if ports and len(ports_in_use) == len(ports):
+        pids = []
+        if UTILS_AVAILABLE:
+            for p in ports_in_use:
+                pids.extend(get_pid_by_port(p))
+        logging.warning(f"Port(s) {ports_in_use} already in use by PIDs: {pids}")
         return jsonify({
             'success': False,
-            'error': f'{service_name} port {port} is already in use. Kill the service first.',
+            'error': f'{service_name} port(s) {", ".join(str(p) for p in ports_in_use)} already in use. Kill the service first.',
             'pids': pids
         }), 409
+    if ports_in_use:
+        logging.warning(
+            f"{service_name} partially running (ports {ports_in_use} of {ports}); "
+            f"starting anyway so the launch script can reconcile."
+        )
     
     try:
         logging.info(f"Start request for {service_name} using {bat_file}")
@@ -1796,8 +2079,7 @@ def start_service(site_key: str):
                 time.sleep(wait_time)
                 
                 # Verify service is actually running
-                status_url = site.get('localhost_url') or site['url']
-                status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
+                status, reason = check_site_health(site, timeout=10, retries=3)
                 
                 return jsonify({
                     'success': True,
@@ -1825,8 +2107,7 @@ def start_service(site_key: str):
             
             # Wait and verify for fallback too
             time.sleep(wait_time)
-            status_url = site.get('localhost_url') or site['url']
-            status, reason = check_service_health(service_name, status_url, timeout=10, retries=3)
+            status, reason = check_site_health(site, timeout=10, retries=3)
             
             return jsonify({
                 'success': True,
@@ -1851,23 +2132,24 @@ def get_service_pids(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    service_name = site['name']
-    port = SERVICE_PORTS.get(service_name)
-    
-    if not port:
+    service_name = _service_control_name(site['name'])
+    ports = _service_ports(service_name)
+
+    if not ports:
         return jsonify({'success': False, 'error': 'No port configured'}), 400
-    
+
+    pids: List[int] = []
+    listening = False
     if UTILS_AVAILABLE:
-        pids = get_pid_by_port(port)
-        listening = is_port_listening("127.0.0.1", port)
-    else:
-        pids = []
-        listening = False
-    
+        for p in ports:
+            pids.extend(pid for pid in get_pid_by_port(p) if pid not in pids)
+        listening = all(is_port_listening("127.0.0.1", p) for p in ports)
+
     return jsonify({
         'success': True,
         'service': service_name,
-        'port': port,
+        'port': ports[0],
+        'ports': ports,
         'pids': pids,
         'listening': listening,
         'running': len(pids) > 0
@@ -1883,7 +2165,7 @@ def open_folder(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    service_name = site['name']
+    service_name = _service_control_name(site['name'])
     folder_path = SERVICE_FOLDERS.get(service_name, '')
     
     if not folder_path:
@@ -1915,7 +2197,7 @@ def get_folder_path(site_key: str):
     site = site_by_key.get(site_key)
     if not site:
         return jsonify({'success': False, 'error': 'Invalid site_key'}), 400
-    service_name = site['name']
+    service_name = _service_control_name(site['name'])
     folder_path = SERVICE_FOLDERS.get(service_name, '')
     
     if not folder_path:
@@ -1937,8 +2219,9 @@ def _reboot_service_internal(site_key: str, *, quick: bool = False) -> Tuple[Dic
         site = site_by_key.get(site_key)
         if not site:
             return {'success': False, 'error': 'Invalid site_key'}, 400
-        service_name = site['name']
+        service_name = _service_control_name(site['name'])
         port = SERVICE_PORTS.get(service_name)
+        ports = _service_ports(service_name)
         bat_file = SERVICE_BAT_FILES.get(service_name)
 
         logging.info(f"Reboot request for {service_name}")
@@ -1963,38 +2246,9 @@ def _reboot_service_internal(site_key: str, *, quick: bool = False) -> Tuple[Dic
 
             logging.info(f"Docker is ready: {docker_message}")
 
-        # STEP 1: Kill the service (PID-first, then port-based)
-        killed_pids: List[Any] = []
-
-        # Try PID-based kill
-        saved_pid = load_pid(service_name)
-        if saved_pid:
-            try:
-                result = subprocess.run(
-                    f'tasklist /FI "PID eq {saved_pid}" /NH',
-                    capture_output=True,
-                    text=True,
-                    shell=True,
-                    timeout=5
-                )
-
-                if str(saved_pid) in result.stdout:
-                    if UTILS_AVAILABLE:
-                        from service_launcher_utils import kill_process_tree
-                        if kill_process_tree(saved_pid):
-                            killed_pids.append(saved_pid)
-                    else:
-                        subprocess.run(f'taskkill /F /T /PID {saved_pid}', shell=True, timeout=5)
-                        killed_pids.append(saved_pid)
-            except Exception as e:
-                logging.warning(f"Error killing PID {saved_pid}: {e}")
-
-            delete_pid(service_name)
-
-        # Fall back to port-based kill if needed
-        if not killed_pids and port:
-            success, port_pids = kill_process_by_port(port)
-            killed_pids.extend(port_pids)
+        # STEP 1: Kill the service — port listeners first (authoritative),
+        # then validated saved-PID cleanup (see _kill_service_processes).
+        killed_pids, _kill_method = _kill_service_processes(service_name, ports)
 
         # For Docker services, also stop containers using absolute path to compose file
         if is_docker_service:
@@ -2047,18 +2301,18 @@ def _reboot_service_internal(site_key: str, *, quick: bool = False) -> Tuple[Dic
                 pid = process.pid
                 save_pid(service_name, pid)
 
-                status_url = site.get('localhost_url') or site['url']
-                if quick and port and not is_docker_service:
+                if quick and ports and not is_docker_service:
                     logging.info(
-                        f"Waiting up to {wait_time}s for {service_name} on port {port} (poll)..."
+                        f"Waiting up to {wait_time}s for {service_name} on port(s) {ports} (poll)..."
                     )
-                    _wait_for_local_port(port, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
+                    for p in ports:
+                        _wait_for_local_port(p, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
                 else:
                     logging.info(f"Waiting {wait_time}s for {service_name} to start...")
                     time.sleep(wait_time)
 
-                status, reason = check_service_health(
-                    service_name, status_url, timeout=post_health_timeout, retries=post_health_retries
+                status, reason = check_site_health(
+                    site, timeout=post_health_timeout, retries=post_health_retries
                 )
 
                 logging.info(f"Rebooted {service_name} - Killed PIDs: {killed_pids}, New PID: {pid}, Status: {status}")
@@ -2084,13 +2338,13 @@ def _reboot_service_internal(site_key: str, *, quick: bool = False) -> Tuple[Dic
             cmd = f'start "{service_name}" cmd /k "cd /d "{bat_dir}" && {bat_filename}"'
             subprocess.Popen(cmd, shell=True)
 
-            status_url = site.get('localhost_url') or site['url']
-            if quick and port and not is_docker_service:
-                _wait_for_local_port(port, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
+            if quick and ports and not is_docker_service:
+                for p in ports:
+                    _wait_for_local_port(p, wait_time, REBOOT_QUICK_POLL_INTERVAL_SEC)
             else:
                 time.sleep(wait_time)
-            status, reason = check_service_health(
-                service_name, status_url, timeout=post_health_timeout, retries=post_health_retries
+            status, reason = check_site_health(
+                site, timeout=post_health_timeout, retries=post_health_retries
             )
 
             logging.info(f"Rebooted {service_name} - Killed PIDs: {killed_pids}, Status: {status}")
@@ -2126,11 +2380,9 @@ def _restart_down_classify_site(site: Dict[str, Any]) -> Dict[str, Any]:
     """Quick health check for one site (used in parallel before bulk reboot)."""
     sk = site['site_key']
     name = site['name']
-    status_url = site.get('localhost_url') or site['url']
     try:
-        health, reason = check_service_health(
-            name,
-            status_url,
+        health, reason = check_site_health(
+            site,
             timeout=RESTART_DOWN_HEALTH_TIMEOUT,
             retries=RESTART_DOWN_HEALTH_RETRIES,
         )
@@ -2177,6 +2429,29 @@ def _restart_down_reboot_site(site: Dict[str, Any], health: str, reason: str) ->
     return row
 
 
+def _dedupe_down_sites_by_control(
+    down_sites: List[Tuple[Dict[str, Any], str, str]]
+) -> List[Tuple[Dict[str, Any], str, str]]:
+    """
+    Dedupe alias cards that share one underlying process (e.g. AGM Client /
+    AGM Admin / AGM Portal are all mp_ts.py on 8304): reboot each control
+    service ONCE instead of racing concurrent kill/start cycles per card.
+    """
+    seen_controls: set = set()
+    deduped: List[Tuple[Dict[str, Any], str, str]] = []
+    for site, health, reason in down_sites:
+        control = _service_control_name(site['name'])
+        if control in seen_controls:
+            logging.info(
+                "[restart_down] %s shares control service %s with an already-queued card; skipping duplicate reboot",
+                site['name'], control,
+            )
+            continue
+        seen_controls.add(control)
+        deduped.append((site, health, reason))
+    return deduped
+
+
 @app.route('/restart_down_services', methods=['POST'])
 def restart_down_services():
     """
@@ -2211,6 +2486,8 @@ def restart_down_services():
                 skipped_online.append({'site_key': sk, 'name': name, 'health': health, 'reason': reason})
                 continue
             down_sites.append((site, health, reason))
+
+    down_sites = _dedupe_down_sites_by_control(down_sites)
 
     reboot_workers = min(RESTART_DOWN_REBOOT_WORKERS, max(1, len(down_sites)))
     if down_sites:
